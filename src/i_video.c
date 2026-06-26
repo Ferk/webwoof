@@ -25,6 +25,14 @@
 
 #include <SDL3/SDL.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
+#ifndef SDL_SCALEMODE_PIXELART
+#define SDL_SCALEMODE_PIXELART SDL_SCALEMODE_NEAREST
+#endif
+#endif
+
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -35,6 +43,7 @@
 #include "d_event.h"
 #include "d_main.h"
 #include "doomdef.h"
+#include "doomkeys.h"
 #include "doomstat.h"
 #include "g_game.h"
 #include "i_exit.h"
@@ -117,6 +126,10 @@ static SDL_Palette *palette;
 static SDL_Texture *texture;
 static SDL_Rect rect = {0};
 static SDL_FRect frect = {0.0f};
+#ifdef __EMSCRIPTEN__
+static Uint32 palette_argb[256];
+static SDL_FRect web_render_rect = {0.0f};
+#endif
 
 static int window_width, window_height;
 static int default_window_width, default_window_height;
@@ -365,7 +378,9 @@ static void HandleWindowEvent(SDL_WindowEvent *event)
         case SDL_EVENT_WINDOW_RESIZED:
             if (!fullscreen)
             {
+#ifndef __EMSCRIPTEN__
                 SDL_GetWindowSize(screen, &window_width, &window_height);
+#endif
             }
             break;
 
@@ -588,7 +603,15 @@ static void UpdateMouseMenu(void)
     SDL_GetMouseState(&x, &y);
 
     SDL_FRect rect;
+#ifdef __EMSCRIPTEN__
+    rect = web_render_rect;
+    if (rect.w <= 0.0f || rect.h <= 0.0f)
+    {
+        SDL_GetRenderLogicalPresentationRect(renderer, &rect);
+    }
+#else
     SDL_GetRenderLogicalPresentationRect(renderer, &rect);
+#endif
 
     static SDL_FRect old_rect;
     if (SDL_RectsEqualFloat(&rect, &old_rect))
@@ -601,10 +624,15 @@ static void UpdateMouseMenu(void)
         ev.data1.i = EV_RESIZE_VIEWPORT;
     }
 
+#ifdef __EMSCRIPTEN__
+    x = clampf((x - rect.x) / rect.w, 0.0f, 1.0f) * video.unscaledw;
+    y = clampf((y - rect.y) / rect.h, 0.0f, 1.0f) * SCREENHEIGHT;
+#else
     const float scale = SDL_GetWindowPixelDensity(screen);
 
     x = clampf((x * scale - rect.x) / rect.w, 0.0f, 1.0f) * video.unscaledw;
     y = clampf((y * scale - rect.y) / rect.h, 0.0f, 1.0f) * SCREENHEIGHT;
+#endif
 
     static float oldx, oldy;
     if (x != oldx || y != oldy)
@@ -688,6 +716,20 @@ static void UpdateRender(void)
     SDL_LockTexture(texture, &rect, &pixels, &dst_pitch);
     int h = rect.h;
     int src_pitch = video.width;
+#ifdef __EMSCRIPTEN__
+    byte *dst = pixels;
+    pixel_t *src = I_VideoBuffer;
+    while (h--)
+    {
+        Uint32 *row = (Uint32 *) dst;
+        for (int x = 0; x < src_pitch; x++)
+        {
+            row[x] = palette_argb[src[x]];
+        }
+        dst += dst_pitch;
+        src += src_pitch;
+    }
+#else
     pixel_t *dst = pixels;
     pixel_t *src = I_VideoBuffer;
     while (h--)
@@ -696,16 +738,50 @@ static void UpdateRender(void)
         dst += dst_pitch;        
         src += src_pitch;
     }
+#endif
     SDL_UnlockTexture(texture);
 
     SDL_RenderClear(renderer);
+#ifdef __EMSCRIPTEN__
+    int output_w, output_h;
+    if (SDL_GetCurrentRenderOutputSize(renderer, &output_w, &output_h)
+        && output_w > 0 && output_h > 0)
+    {
+        web_render_rect.x = 0.0f;
+        web_render_rect.y = 0.0f;
+        web_render_rect.w = (float)output_w;
+        web_render_rect.h = (float)output_h;
+
+        const double target_aspect = (double)video.width / (double)actualheight;
+        const double output_aspect = (double)output_w / (double)output_h;
+
+        if (output_aspect > target_aspect)
+        {
+            web_render_rect.w = (float)lround(output_h * target_aspect);
+            web_render_rect.x = floorf((output_w - web_render_rect.w) / 2.0f);
+        }
+        else if (output_aspect < target_aspect)
+        {
+            web_render_rect.h = (float)lround(output_w / target_aspect);
+            web_render_rect.y = floorf((output_h - web_render_rect.h) / 2.0f);
+        }
+
+        SDL_RenderTexture(renderer, texture, &frect, &web_render_rect);
+    }
+    else
+    {
+        SDL_RenderTexture(renderer, texture, &frect, NULL);
+    }
+#else
     SDL_RenderTexture(renderer, texture, &frect, NULL);
+#endif
 }
 
 static uint64_t frametime_start, frametime_withoutpresent;
 
 static void ResetResolution(int height);
 static void ResetLogicalSize(void);
+static void CreateVideoBuffer(void);
 
 #define DRS_FRAME_HISTORY 60
 
@@ -838,6 +914,36 @@ static void I_DrawDiskIcon(), I_RestoreDiskBackground();
 static unsigned int disk_to_draw, disk_to_restore;
 
 static void I_ResetTargetRefresh(void);
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+void I_WebNotifyCanvasResize(int width, int height)
+{
+    if (width > 0 && height > 0
+        && (width != window_width || height != window_height))
+    {
+        window_width = width;
+        window_height = height;
+        SDL_SetWindowSize(screen, window_width, window_height);
+        resetneeded = true;
+        setsizeneeded = true;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void I_WebOpenMenu(void)
+{
+    event_t event = {.type = ev_keydown};
+
+    event.data1.i = KEY_ESCAPE;
+    event.data2.i = KEY_ESCAPE;
+    D_PostEvent(&event);
+
+    event.type = ev_keyup;
+    event.data2.i = 0;
+    D_PostEvent(&event);
+}
+#endif
 
 void I_FinishUpdate(void)
 {
@@ -1037,6 +1143,12 @@ void I_SetPalette(byte *playpal)
         colors[i].g = gamma[*playpal++];
         colors[i].b = gamma[*playpal++];
         colors[i].a = 0xffu;
+#ifdef __EMSCRIPTEN__
+        palette_argb[i] = ((Uint32) colors[i].a << 24)
+                        | ((Uint32) colors[i].r << 16)
+                        | ((Uint32) colors[i].g << 8)
+                        |  (Uint32) colors[i].b;
+#endif
     }
 
     SDL_SetPaletteColors(palette, colors, 0, 256);
@@ -1186,6 +1298,14 @@ static double CurrentAspectRatio(void)
             h = unscaled_actualheight;
             break;
         case RATIO_AUTO:
+#ifdef __EMSCRIPTEN__
+            if (window_width > 0 && window_height > 0)
+            {
+                w = window_width;
+                h = window_height;
+                break;
+            }
+#endif
             w = max_width;
             h = max_height;
             break;
@@ -1260,11 +1380,20 @@ static void ResetLogicalSize(void)
     rect.h = video.height;
     SDL_RectToFRect(&rect, &frect);
 
+#ifdef __EMSCRIPTEN__
+    if (!SDL_SetRenderLogicalPresentation(renderer, 0, 0,
+        SDL_LOGICAL_PRESENTATION_DISABLED))
+    {
+        I_Printf(VB_ERROR, "Failed to disable logical size: %s",
+                 SDL_GetError());
+    }
+#else
     if (!SDL_SetRenderLogicalPresentation(renderer, video.width, actualheight,
         SDL_LOGICAL_PRESENTATION_LETTERBOX))
     {
         I_Printf(VB_ERROR, "Failed to set logical size: %s", SDL_GetError());
     }
+#endif
 }
 
 static void UpdateUncapped(void)
@@ -1490,7 +1619,10 @@ static void I_InitGraphicsMode(void)
     SDL_WindowFlags flags = 0;
 
     // [FG] window flags
-    flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_INPUT_FOCUS;
+    flags |= SDL_WINDOW_INPUT_FOCUS;
+#ifndef __EMSCRIPTEN__
+    flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
 
     if (fullscreen)
     {
@@ -1519,6 +1651,10 @@ static void I_InitGraphicsMode(void)
     free(title);
 
     SetWindowPosition();
+
+#ifdef __EMSCRIPTEN__
+    SDL_GetWindowSize(screen, &window_width, &window_height);
+#endif
 
     I_InitWindowIcon();
 
@@ -1573,7 +1709,12 @@ static void CreateVideoBuffer(void)
         SDL_DestroyTexture(texture);
     }
 
-    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_INDEX8,
+    texture = SDL_CreateTexture(renderer,
+#ifdef __EMSCRIPTEN__
+                                SDL_PIXELFORMAT_ARGB8888,
+#else
+                                SDL_PIXELFORMAT_INDEX8,
+#endif
                                 SDL_TEXTUREACCESS_STREAMING,
                                 video.width, video.height);
     if (!texture)
@@ -1581,10 +1722,12 @@ static void CreateVideoBuffer(void)
         I_Error("Failed to create texture: %s", SDL_GetError());
     }
 
+#ifndef __EMSCRIPTEN__
     if (!SDL_SetTexturePalette(texture, palette))
     {
         I_Error("Failed to set palette: %s", SDL_GetError());
     }
+#endif
 
     SDL_SetTextureScaleMode(texture,
         smooth_scaling ? SDL_SCALEMODE_PIXELART : SDL_SCALEMODE_NEAREST);
@@ -1600,16 +1743,20 @@ static void CreateVideoBuffer(void)
     R_InitAnyRes();
     ST_InitRes();
 
-    int n = (scalefactor == 1 ? 1 : 2);
-    SDL_SetWindowMinimumSize(screen, video.unscaledw * n,
-        correct_aspect_ratio ? ACTUALHEIGHT * n : SCREENHEIGHT * n);
-
-    if (!fullscreen)
+#ifndef __EMSCRIPTEN__
     {
-        AdjustWindowSize();
-        SDL_SetWindowSize(screen, window_width, window_height);
-        SDL_SyncWindow(screen);
+        int n = (scalefactor == 1 ? 1 : 2);
+        SDL_SetWindowMinimumSize(screen, video.unscaledw * n,
+            correct_aspect_ratio ? ACTUALHEIGHT * n : SCREENHEIGHT * n);
+
+        if (!fullscreen)
+        {
+            AdjustWindowSize();
+            SDL_SetWindowSize(screen, window_width, window_height);
+            SDL_SyncWindow(screen);
+        }
     }
+#endif
 }
 
 void I_UpdateHudAnchoring(void)

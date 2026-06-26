@@ -197,10 +197,37 @@ set(WOOF_SOURCES
     z_zone.c               z_zone.h
 )
 
+if(EMSCRIPTEN)
+    list(REMOVE_ITEM WOOF_SOURCES
+        i_3dsound.c
+        i_mbfsound.c
+        i_midimusic.c
+        i_minimp3.c
+        i_oalequalizer.c
+        i_oalmusic.c
+        i_oalsound.c
+        i_oplmusic.c
+    )
+    list(APPEND WOOF_SOURCES i_websound.c)
+endif()
+
 # Standard target definition
 add_executable(woof ${WOOF_SOURCES})
 target_woof_settings(woof)
 target_include_directories(woof PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/../")
+if(EMSCRIPTEN)
+    target_include_directories(woof PRIVATE
+        "${EMSCRIPTEN_SYSROOT}/include/AL"
+        "${PROJECT_SOURCE_DIR}/third-party/tinysoundfont"
+    )
+    add_custom_command(TARGET woof POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:woof>/soundfonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PROJECT_SOURCE_DIR}/soundfonts/TimGM6mb.sf2"
+            "$<TARGET_FILE_DIR:woof>/soundfonts/TimGM6mb.sf2"
+    )
+endif()
 
 if(WIN32)
     # Stamp out and compile resource file on Windows.
@@ -224,7 +251,6 @@ endif()
 target_link_libraries(
     woof
     PRIVATE SDL3::SDL3
-            OpenAL::OpenAL
             libebur128::libebur128
             yyjson::yyjson
             pffft::pffft
@@ -236,6 +262,10 @@ target_link_libraries(
             opl
             textscreen
 )
+
+if(NOT EMSCRIPTEN)
+    target_link_libraries(woof PRIVATE OpenAL::OpenAL)
+endif()
 
 target_include_directories(woof PRIVATE "${MINIMP3_INCLUDE_DIRS}/minimp3")
 
@@ -283,6 +313,25 @@ endif()
 
 if(HAVE_DISCORD_RPC)
     target_link_libraries(woof PRIVATE DiscordRPC::discord-rpc)
+endif()
+
+if(EMSCRIPTEN)
+    set_target_properties(woof PROPERTIES SUFFIX ".html")
+    target_link_options(woof PRIVATE
+        "-sALLOW_MEMORY_GROWTH=1"
+        "-sEXIT_RUNTIME=0"
+        "-sFORCE_FILESYSTEM=1"
+        "--shell-file" "${CMAKE_SOURCE_DIR}/web/woof-shell.html"
+        "--pre-js" "${CMAKE_SOURCE_DIR}/web/woof-loader.js"
+        "--preload-file" "${BASE_PK3_PATH}@/woof.pk3"
+    )
+    foreach(WOOF_WEB_PRELOAD_FILE IN LISTS WOOF_WEB_PRELOAD_FILES)
+        target_link_options(woof PRIVATE "--preload-file" "${WOOF_WEB_PRELOAD_FILE}")
+    endforeach()
+    set_property(TARGET woof APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_SOURCE_DIR}/web/woof-shell.html"
+        "${CMAKE_SOURCE_DIR}/web/woof-loader.js"
+    )
 endif()
 
 target_compile_definitions(woof PRIVATE

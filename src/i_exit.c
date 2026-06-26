@@ -18,6 +18,10 @@
 #include <signal.h>
 #include <stdlib.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
 #include "i_exit.h"
 #include "i_printf.h"
 
@@ -35,6 +39,9 @@ typedef struct atexit_listentry_s
 
 static atexit_listentry_t *exit_funcs[exit_priority_max];
 static exit_priority_t exit_priority;
+#ifdef __EMSCRIPTEN__
+static boolean web_exit_notified;
+#endif
 
 void I_AtExitPrio(atexit_func_t func, boolean run_on_error, const char *name,
                   exit_priority_t priority)
@@ -54,6 +61,18 @@ void I_AtExitPrio(atexit_func_t func, boolean run_on_error, const char *name,
 void I_SafeExit(int rc)
 {
     atexit_listentry_t *entry;
+
+#ifdef __EMSCRIPTEN__
+    if (rc == 0 && !web_exit_notified)
+    {
+        web_exit_notified = true;
+        EM_ASM({
+            if (typeof Module !== "undefined" && Module.onWoofExit) {
+                Module.onWoofExit($0);
+            }
+        }, rc);
+    }
+#endif
 
     // Run through all exit functions
 

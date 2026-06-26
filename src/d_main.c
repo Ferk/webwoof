@@ -29,6 +29,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #include "am_map.h"
 #include "config.h"
 #include "d_demoloop.h"
@@ -90,6 +94,8 @@
 #include "wi_stuff.h"
 #include "ws_stuff.h"
 #include "z_zone.h"
+
+static void D_RunFrame(void);
 
 boolean devparm;        // started game with -devparm
 
@@ -2444,17 +2450,26 @@ void D_DoomMain(void)
 
   D_StartGameLoop();
 
+#ifdef __EMSCRIPTEN__
+  emscripten_set_main_loop(D_RunFrame, 0, 1);
+#else
   for (;;)
     {
-      // frame syncronous IO operations
-      I_StartFrame ();
-
-      TryRunTics (); // will run at least one tic
-
-      // Update display, next frame, with current state.
-      if (screenvisible)
-        D_Display();
+      D_RunFrame();
     }
+#endif
+}
+
+static void D_RunFrame(void)
+{
+  // frame syncronous IO operations
+  I_StartFrame ();
+
+  TryRunTics (); // will run at least one tic
+
+  // Update display, next frame, with current state.
+  if (screenvisible)
+    D_Display();
 }
 
 void D_BindMiscVariables(void)

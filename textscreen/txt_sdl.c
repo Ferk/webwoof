@@ -17,6 +17,15 @@
 
 #include <SDL3/SDL.h>
 
+#ifdef __EMSCRIPTEN__
+#ifndef SDL_SCALEMODE_PIXELART
+#define SDL_SCALEMODE_PIXELART SDL_SCALEMODE_NEAREST
+#endif
+#ifndef SDL_SetTexturePalette
+#define SDL_SetTexturePalette(texture, palette) true
+#endif
+#endif
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>

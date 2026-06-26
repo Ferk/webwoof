@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Woof</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #111;
+        color: #f4f4f4;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        width: 100vw;
+        min-height: 100vh;
+        height: 100vh;
+        overflow: hidden;
+        background: #111;
+      }
+
+      main {
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto;
+      }
+
+      #canvas-wrap {
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+        display: grid;
+        align-items: stretch;
+        justify-items: stretch;
+        overflow: hidden;
+        background: #000;
+      }
+
+      #canvas-wrap:fullscreen,
+      #canvas-wrap:-webkit-full-screen {
+        width: 100vw;
+        height: 100vh;
+      }
+
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+        outline: none;
+        background: #000;
+        image-rendering: pixelated;
+        touch-action: none;
+      }
+
+      #toolbar {
+        min-height: 42px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 7px 12px;
+        border-top: 1px solid #2c2c2c;
+        background: #1b1b1b;
+      }
+
+      #status {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #d7d7d7;
+        font-size: 14px;
+      }
+
+      button,
+      input[type="file"]::file-selector-button {
+        min-height: 32px;
+        border: 1px solid #6f8f8d;
+        border-radius: 6px;
+        padding: 6px 10px;
+        background: #234442;
+        color: #fff;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      button:hover,
+      input[type="file"]::file-selector-button:hover {
+        background: #2d5552;
+      }
+
+      #output {
+        position: fixed;
+        inline-size: 1px;
+        block-size: 1px;
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      #wad-dialog[hidden] {
+        display: none;
+      }
+
+      .overlay[hidden] {
+        display: none;
+      }
+
+      .overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: grid;
+        place-items: center;
+        padding: 20px;
+        background: rgba(0, 0, 0, 0.72);
+      }
+
+      #play-overlay {
+        z-index: 9;
+        background: rgba(0, 0, 0, 0.18);
+      }
+
+      #play-button {
+        min-width: 132px;
+        min-height: 54px;
+        border-color: #90c9c4;
+        padding: 12px 24px;
+        background: rgba(35, 68, 66, 0.92);
+        font-size: 20px;
+        font-weight: 750;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+      }
+
+      #loading-dialog {
+        z-index: 11;
+      }
+
+      #error-dialog {
+        z-index: 12;
+      }
+
+      #loading-panel,
+      #error-panel,
+      #wad-panel {
+        width: min(520px, 100%);
+        border: 1px solid #3f4f4c;
+        border-radius: 8px;
+        padding: 20px;
+        background: #181d1c;
+        box-shadow: 0 16px 60px rgba(0, 0, 0, 0.35);
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        line-height: 1.15;
+      }
+
+      p {
+        margin: 0 0 16px;
+        color: #c7cfcc;
+        line-height: 1.45;
+      }
+
+      label {
+        display: block;
+        margin: 14px 0 6px;
+        color: #eef4f2;
+        font-weight: 650;
+      }
+
+      input[type="url"],
+      input[type="file"] {
+        width: 100%;
+      }
+
+      input[type="url"] {
+        min-height: 38px;
+        border: 1px solid #485c58;
+        border-radius: 6px;
+        padding: 7px 9px;
+        background: #0f1413;
+        color: #fff;
+        font: inherit;
+      }
+
+      #wad-message {
+        min-height: 20px;
+        margin-top: 12px;
+        color: #f1b6a9;
+        font-size: 14px;
+      }
+
+      #error-message {
+        color: #f1b6a9;
+      }
+
+      #loading-progress {
+        width: 100%;
+        height: 12px;
+        overflow: hidden;
+        border: 1px solid #485c58;
+        border-radius: 999px;
+        background: #0f1413;
+      }
+
+      #loading-progress-value {
+        width: 0%;
+        height: 100%;
+        background: #72bbb4;
+        transition: width 120ms ease;
+      }
+
+      #loading-detail {
+        min-height: 20px;
+        margin-top: 10px;
+        color: #c7cfcc;
+        font-size: 14px;
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 8px;
+      }
+
+      @media (max-width: 560px) {
+        #toolbar {
+          align-items: stretch;
+          flex-direction: column;
+        }
+
+        .row {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="canvas-wrap">
+        <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+      </div>
+      <div id="toolbar">
+        <div id="status">Preparing...</div>
+        <button id="fullscreen" type="button">Fullscreen</button>
+      </div>
+    </main>
+
+    <section id="play-overlay" class="overlay" hidden>
+      <button id="play-button" type="button">Play</button>
+    </section>
+
+    <section id="loading-dialog" class="overlay" hidden aria-labelledby="loading-title">
+      <div id="loading-panel">
+        <h1 id="loading-title">Loading...</h1>
+        <p id="loading-text">Preparing engine.</p>
+        <div id="loading-progress" aria-hidden="true">
+          <div id="loading-progress-value"></div>
+        </div>
+        <div id="loading-detail" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section id="error-dialog" class="overlay" hidden aria-labelledby="error-title">
+      <div id="error-panel">
+        <h1 id="error-title">Could not start</h1>
+        <p id="error-message">An error prevented the game from loading.</p>
+        <button id="error-reload" type="button">Reload</button>
+      </div>
+    </section>
+
+    <section id="wad-dialog" class="overlay" hidden aria-labelledby="wad-title">
+      <div id="wad-panel">
+        <h1 id="wad-title">Woof</h1>
+        <p>Load an IWAD to start. Files stay in your browser and are not uploaded to a server.</p>
+
+        <label for="wad-file">Upload WAD</label>
+        <input id="wad-file" type="file" accept=".wad,.WAD">
+
+        <label for="wad-url">WAD URL</label>
+        <div class="row">
+          <input id="wad-url" type="text" placeholder="freedoom2.wad or https://example.com/doom1.wad">
+          <button id="wad-url-load" type="button">Load</button>
+        </div>
+
+        <div id="wad-message" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <textarea id="output" rows="8" aria-hidden="true"></textarea>
+
+    <script>
+      const statusElement = document.getElementById("status");
+      const canvasElement = document.getElementById("canvas");
+      const canvasWrapElement = document.getElementById("canvas-wrap");
+      const outputElement = document.getElementById("output");
+      const fullscreenButton = document.getElementById("fullscreen");
+      const loadingDialog = document.getElementById("loading-dialog");
+      const loadingText = document.getElementById("loading-text");
+      const loadingDetail = document.getElementById("loading-detail");
+      const loadingProgressValue = document.getElementById("loading-progress-value");
+      const playOverlay = document.getElementById("play-overlay");
+      const playButton = document.getElementById("play-button");
+      const errorDialog = document.getElementById("error-dialog");
+      const errorMessage = document.getElementById("error-message");
+      const errorReloadButton = document.getElementById("error-reload");
+
+      let lastCanvasWidth = 0;
+      let lastCanvasHeight = 0;
+      let lastNotifiedWidth = 0;
+      let lastNotifiedHeight = 0;
+      let resizeFrame = 0;
+      let resizeLogTimer = 0;
+      let pendingResizeLog = "";
+      let playStarted = false;
+
+      function logResize(message) {
+        pendingResizeLog = message;
+        clearTimeout(resizeLogTimer);
+        resizeLogTimer = setTimeout(() => {
+          console.debug(pendingResizeLog);
+          resizeLogTimer = 0;
+        }, 100);
+      }
+
+      function setLoadingVisible(visible) {
+        if (loadingDialog) {
+          loadingDialog.hidden = !visible;
+        }
+      }
+
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes <= 0) {
+          return "";
+        }
+
+        const units = ["B", "KB", "MB", "GB"];
+        let value = bytes;
+        let unit = 0;
+        while (value >= 1024 && unit < units.length - 1) {
+          value /= 1024;
+          unit += 1;
+        }
+        return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+      }
+
+      function updateLoading(label, loaded = 0, total = 0) {
+        setLoadingVisible(true);
+        if (loadingText && label) {
+          loadingText.textContent = label;
+        }
+
+        if (loadingProgressValue) {
+          const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+          loadingProgressValue.style.width = total > 0 ? `${percent}%` : "100%";
+        }
+
+        if (loadingDetail) {
+          if (total > 0) {
+            loadingDetail.textContent = `${formatBytes(loaded)} / ${formatBytes(total)}`;
+          } else {
+            loadingDetail.textContent = loaded > 0 ? formatBytes(loaded) : "";
+          }
+        }
+      }
+
+      function showPlayOverlay() {
+        setLoadingVisible(false);
+        if (errorDialog && !errorDialog.hidden) {
+          return;
+        }
+        if (playOverlay) {
+          playOverlay.hidden = false;
+        }
+        Module.setStatus("Ready");
+      }
+
+      function showFatalError(message) {
+        setLoadingVisible(false);
+        if (playOverlay) {
+          playOverlay.hidden = true;
+        }
+        if (errorMessage) {
+          errorMessage.textContent = stripAnsi(message || "An error prevented the game from loading.");
+        }
+        if (errorDialog) {
+          errorDialog.hidden = false;
+        }
+        Module.setStatus("Load failed");
+      }
+
+      function reloadToWadDialog() {
+        Module.setStatus("Exited");
+        const url = new URL(window.location.href);
+        url.searchParams.delete("wad");
+        url.searchParams.delete("iwad");
+        url.hash = "";
+        window.location.replace(url.toString());
+      }
+
+      function resizeCanvas(forceNotify = false, reason = "resize") {
+        if (!canvasElement || !canvasWrapElement) {
+          return;
+        }
+
+        const rect = canvasWrapElement.getBoundingClientRect();
+        const width = Math.max(1, Math.floor(rect.width));
+        const height = Math.max(1, Math.floor(rect.height));
+
+        function applyCanvasCssSize() {
+          canvasElement.style.setProperty("width", `${width}px`, "important");
+          canvasElement.style.setProperty("height", `${height}px`, "important");
+          canvasElement.style.setProperty("max-width", "none", "important");
+          canvasElement.style.setProperty("max-height", "none", "important");
+        }
+
+        applyCanvasCssSize();
+
+        const sizeChanged = width !== lastCanvasWidth || height !== lastCanvasHeight;
+        const backingChanged = canvasElement.width !== width || canvasElement.height !== height;
+
+        if (sizeChanged || backingChanged) {
+          lastCanvasWidth = width;
+          lastCanvasHeight = height;
+
+          if (typeof Browser !== "undefined" && Browser.updateResizeListeners) {
+            Module.forcedAspectRatio = 0;
+            Browser.resizeCanvas = false;
+            canvasElement.widthNative = width;
+            canvasElement.heightNative = height;
+            canvasElement.width = width;
+            canvasElement.height = height;
+            Browser.updateResizeListeners();
+            applyCanvasCssSize();
+          } else {
+            canvasElement.width = width;
+            canvasElement.height = height;
+            applyCanvasCssSize();
+          }
+        }
+
+        if (typeof Module !== "undefined"
+            && typeof Module._I_WebNotifyCanvasResize === "function"
+            && (forceNotify || width !== lastNotifiedWidth || height !== lastNotifiedHeight)) {
+          lastNotifiedWidth = width;
+          lastNotifiedHeight = height;
+          const canvasRect = canvasElement.getBoundingClientRect();
+          logResize(
+            `Viewport resize (${reason}): css=${width}x${height} `
+            + `backing=${canvasElement.width}x${canvasElement.height} `
+            + `rect=${Math.round(canvasRect.width)}x${Math.round(canvasRect.height)} `
+            + `fullscreen=${document.fullscreenElement ? "yes" : "no"}`
+          );
+          Module._I_WebNotifyCanvasResize(width, height);
+        }
+      }
+
+      function requestResizeCanvas(reason = "event") {
+        if (resizeFrame) {
+          return;
+        }
+
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = 0;
+          resizeCanvas(false, reason);
+        });
+      }
+
+      function stripAnsi(value) {
+        return String(value)
+          .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+          .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "");
+      }
+
+      var Module = {
+        print(...args) {
+          const cleanArgs = args.map(stripAnsi);
+          console.log(...cleanArgs);
+          if (outputElement) {
+            outputElement.value += `${cleanArgs.join(" ")}\n`;
+            outputElement.scrollTop = outputElement.scrollHeight;
+          }
+        },
+        canvas: canvasElement,
+        forcedAspectRatio: 0,
+        setStatus(text) {
+          if (statusElement && text) {
+            statusElement.textContent = text;
+          }
+        },
+        monitorRunDependencies(left) {
+          Module.setStatus(left ? "Preparing..." : "Ready");
+        },
+        onRuntimeInitialized() {
+          resizeCanvas(true, "runtime");
+          requestAnimationFrame(() => resizeCanvas(true, "runtime-frame"));
+        },
+        showLoading(label) {
+          updateLoading(label);
+        },
+        updateLoading,
+        hideLoading() {
+          setLoadingVisible(false);
+        },
+        showPlayOverlay,
+        showFatalError,
+        onWoofExit() {
+          reloadToWadDialog();
+        },
+        onExit(code) {
+          if (code === 0) {
+            reloadToWadDialog();
+          }
+        },
+        onAbort(reason) {
+          showFatalError(reason);
+        },
+      };
+
+      function startFromUserGesture() {
+        if (playStarted || !playOverlay || playOverlay.hidden) {
+          return;
+        }
+
+        playStarted = true;
+        playOverlay.hidden = true;
+        Module.setStatus("Running...");
+        canvasElement.focus();
+        canvasElement.requestPointerLock?.();
+        Module._I_WebEnableAudio?.();
+        Module.SDL3?.audioContext?.resume?.();
+
+        if (typeof Module._I_WebOpenMenu === "function") {
+          requestAnimationFrame(() => Module._I_WebOpenMenu());
+        }
+      }
+
+      playButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        startFromUserGesture();
+      });
+
+      playOverlay.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        startFromUserGesture();
+      });
+
+      canvasElement.addEventListener("pointerdown", () => {
+        startFromUserGesture();
+      });
+
+      errorReloadButton.addEventListener("click", () => {
+        window.location.reload();
+      });
+
+      fullscreenButton.addEventListener("click", async () => {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else {
+          await canvasWrapElement.requestFullscreen();
+          canvasElement.requestPointerLock?.();
+        }
+        requestResizeCanvas("fullscreen");
+      });
+
+      window.addEventListener("keydown", (event) => {
+        if (!playStarted && playOverlay && !playOverlay.hidden) {
+          startFromUserGesture();
+          return;
+        }
+
+        if ((event.code === "Escape" || event.code === "Backquote")
+            && typeof Module !== "undefined"
+            && typeof Module._I_WebOpenMenu === "function") {
+          event.preventDefault();
+          Module._I_WebOpenMenu();
+        }
+      });
+
+      document.addEventListener("fullscreenchange", () => requestResizeCanvas("fullscreen"));
+      if ("ResizeObserver" in window) {
+        new ResizeObserver(() => requestResizeCanvas("observer")).observe(canvasWrapElement);
+      } else {
+        window.addEventListener("resize", () => requestResizeCanvas("window"));
+      }
+      new MutationObserver(() => requestResizeCanvas("mutation")).observe(canvasElement, {
+        attributes: true,
+        attributeFilter: ["width", "height", "style"],
+      });
+      resizeCanvas(false, "initial");
+
+      canvasElement.addEventListener("webglcontextlost", (event) => {
+        Module.setStatus("WebGL context lost. Reload the page.");
+        event.preventDefault();
+      });
+
+      window.onerror = () => {
+        showFatalError("Exception thrown. See JavaScript console for details.");
+      };
+
+      window.addEventListener("unhandledrejection", (event) => {
+        showFatalError(event.reason?.message || String(event.reason || "Unhandled promise rejection"));
+      });
+    </script>
+    {{{ SCRIPT }}}
+  </body>
+</html>
