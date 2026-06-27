@@ -82,12 +82,13 @@
     return clean.toLowerCase().endsWith(".wad") ? clean : `${clean}.wad`;
   }
 
-  function filenameFromUrl(url) {
+  function rawFilenameFromUrl(url, fallback = "download") {
     try {
       const parsed = new URL(url, globalThis.location.href);
-      return sanitizeFilename(decodeURIComponent(parsed.pathname.split("/").pop() || ""));
+      const base = decodeURIComponent(parsed.pathname.split("/").pop() || "");
+      return base || fallback;
     } catch (_error) {
-      return "web-iwad.wad";
+      return fallback;
     }
   }
 
@@ -136,6 +137,21 @@
       }
     }
     return paths[0] || null;
+  }
+
+  function preferredWadEntry(entries) {
+    const lowerToEntry = new Map(entries.map((entry) => [
+      entry.name.split("/").pop().toLowerCase(),
+      entry,
+    ]));
+
+    for (const name of iwadNames) {
+      if (lowerToEntry.has(name)) {
+        return lowerToEntry.get(name);
+      }
+    }
+
+    return entries[0] || null;
   }
 
   function setWadArgument(path) {
@@ -189,6 +205,160 @@
     setWadArgument(path);
     setStatus(`Loaded ${path}`);
     return path;
+  }
+
+  function isZip(bytes) {
+    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return data.byteLength >= 4
+      && data[0] === 0x50
+      && data[1] === 0x4b
+      && (data[2] === 0x03 || data[2] === 0x05 || data[2] === 0x07)
+      && (data[3] === 0x04 || data[3] === 0x06 || data[3] === 0x08);
+  }
+
+  function findZipEnd(data) {
+    const minOffset = Math.max(0, data.byteLength - 0xffff - 22);
+
+    for (let offset = data.byteLength - 22; offset >= minOffset; --offset) {
+      if (data[offset] === 0x50
+          && data[offset + 1] === 0x4b
+          && data[offset + 2] === 0x05
+          && data[offset + 3] === 0x06) {
+        return offset;
+      }
+    }
+
+    throw new Error("ZIP archive is missing its central directory.");
+  }
+
+  function decodeZipName(data, flags) {
+    if (flags & 0x0800) {
+      return new TextDecoder("utf-8").decode(data);
+    }
+
+    return Array.from(data, (byte) => String.fromCharCode(byte)).join("");
+  }
+
+  function zipEntries(bytes, filename) {
+    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const end = findZipEnd(data);
+    const entryCount = view.getUint16(end + 10, true);
+    const directoryOffset = view.getUint32(end + 16, true);
+
+    if (entryCount === 0xffff || directoryOffset === 0xffffffff) {
+      throw new Error(`${filename} uses ZIP64, which is not supported by this loader yet.`);
+    }
+
+    let offset = directoryOffset;
+    const entries = [];
+
+    for (let i = 0; i < entryCount; ++i) {
+      if (offset + 46 > data.byteLength || view.getUint32(offset, true) !== 0x02014b50) {
+        throw new Error(`${filename} has an invalid ZIP central directory.`);
+      }
+
+      const flags = view.getUint16(offset + 8, true);
+      const method = view.getUint16(offset + 10, true);
+      const compressedSize = view.getUint32(offset + 20, true);
+      const uncompressedSize = view.getUint32(offset + 24, true);
+      const nameLength = view.getUint16(offset + 28, true);
+      const extraLength = view.getUint16(offset + 30, true);
+      const commentLength = view.getUint16(offset + 32, true);
+      const localHeaderOffset = view.getUint32(offset + 42, true);
+      const nameStart = offset + 46;
+      const nameEnd = nameStart + nameLength;
+
+      if (nameEnd > data.byteLength) {
+        throw new Error(`${filename} has a truncated ZIP entry name.`);
+      }
+
+      const name = decodeZipName(data.subarray(nameStart, nameEnd), flags);
+
+      if (!name.endsWith("/") && name.toLowerCase().endsWith(".wad")) {
+        entries.push({
+          compressedSize,
+          flags,
+          localHeaderOffset,
+          method,
+          name,
+          uncompressedSize,
+        });
+      }
+
+      offset = nameEnd + extraLength + commentLength;
+    }
+
+    return entries;
+  }
+
+  async function inflateRaw(bytes) {
+    if (!("DecompressionStream" in globalThis)) {
+      throw new Error("This browser cannot decompress deflated ZIP entries.");
+    }
+
+    const stream = new Blob([bytes])
+      .stream()
+      .pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  async function readZipEntry(bytes, entry, archiveName) {
+    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const offset = entry.localHeaderOffset;
+
+    if (offset + 30 > data.byteLength || view.getUint32(offset, true) !== 0x04034b50) {
+      throw new Error(`${archiveName} has an invalid local ZIP header for ${entry.name}.`);
+    }
+
+    const nameLength = view.getUint16(offset + 26, true);
+    const extraLength = view.getUint16(offset + 28, true);
+    const dataOffset = offset + 30 + nameLength + extraLength;
+    const dataEnd = dataOffset + entry.compressedSize;
+
+    if (dataEnd > data.byteLength) {
+      throw new Error(`${entry.name} is truncated inside ${archiveName}.`);
+    }
+
+    const compressed = data.subarray(dataOffset, dataEnd);
+
+    if (entry.flags & 0x0001) {
+      throw new Error(`${entry.name} is encrypted inside ${archiveName}; encrypted ZIP entries are not supported.`);
+    }
+
+    if (entry.method === 0) {
+      return compressed;
+    }
+
+    if (entry.method === 8) {
+      const inflated = await inflateRaw(compressed);
+      if (entry.uncompressedSize && inflated.byteLength !== entry.uncompressedSize) {
+        throw new Error(`${entry.name} did not decompress to the expected size.`);
+      }
+      return inflated;
+    }
+
+    throw new Error(`${entry.name} uses unsupported ZIP compression method ${entry.method}.`);
+  }
+
+  async function writeWadOrZip(filename, bytes) {
+    if (!isZip(bytes)) {
+      return writeWad(filename, bytes);
+    }
+
+    const entries = zipEntries(bytes, filename);
+    const entry = preferredWadEntry(entries);
+
+    if (!entry) {
+      throw new Error(`${filename} does not contain any .wad files.`);
+    }
+
+    updateLoading(`Extracting ${entry.name}...`, 0, entry.uncompressedSize);
+    const wadBytes = await readZipEntry(bytes, entry, filename);
+    updateLoading(`Extracting ${entry.name}...`, wadBytes.byteLength, wadBytes.byteLength);
+
+    return writeWad(entry.name, wadBytes);
   }
 
   async function readResponseBytes(response, label) {
@@ -248,19 +418,19 @@
       throw new Error("Enter a WAD URL first.");
     }
 
-    updateLoading("Downloading WAD...", 0, 0);
+    updateLoading("Downloading file...", 0, 0);
     const fetchUrl = normalizedFetchUrl(url);
     const response = await fetch(fetchUrl);
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status} while fetching WAD`);
+      throw new Error(`HTTP ${response.status} while fetching file`);
     }
-    const bytes = await readResponseBytes(response, "Downloading WAD...");
-    return writeWad(filenameFromUrl(response.url || url), bytes);
+    const bytes = await readResponseBytes(response, "Downloading file...");
+    return writeWadOrZip(rawFilenameFromUrl(response.url || url, "download.wad"), bytes);
   }
 
   async function loadFile(file) {
-    const bytes = await readFileBytes(file, "Reading WAD...");
-    return writeWad(file.name, bytes);
+    const bytes = await readFileBytes(file, "Reading file...");
+    return writeWadOrZip(file.name, bytes);
   }
 
   async function prepareSoundFont() {
