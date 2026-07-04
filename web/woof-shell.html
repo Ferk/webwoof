@@ -130,6 +130,12 @@
         background: rgba(0, 0, 0, 0.18);
       }
 
+      #capture-overlay {
+        z-index: 9;
+        background: rgba(0, 0, 0, 0.42);
+      }
+
+      #capture-button,
       #play-button {
         min-width: 132px;
         min-height: 54px;
@@ -261,6 +267,10 @@
       <button id="play-button" type="button">Play</button>
     </section>
 
+    <section id="capture-overlay" class="overlay" hidden>
+      <button id="capture-button" type="button">Click to capture mouse</button>
+    </section>
+
     <section id="loading-dialog" class="overlay" hidden aria-labelledby="loading-title">
       <div id="loading-panel">
         <h1 id="loading-title">Loading...</h1>
@@ -312,6 +322,8 @@
       const loadingProgressValue = document.getElementById("loading-progress-value");
       const playOverlay = document.getElementById("play-overlay");
       const playButton = document.getElementById("play-button");
+      const captureOverlay = document.getElementById("capture-overlay");
+      const captureButton = document.getElementById("capture-button");
       const errorDialog = document.getElementById("error-dialog");
       const errorMessage = document.getElementById("error-message");
       const errorReloadButton = document.getElementById("error-reload");
@@ -324,6 +336,7 @@
       let resizeLogTimer = 0;
       let pendingResizeLog = "";
       let playStarted = false;
+      const handledMenuKeyDown = new Set();
 
       function logResize(message) {
         pendingResizeLog = message;
@@ -537,13 +550,79 @@
         playOverlay.hidden = true;
         Module.setStatus("Running...");
         canvasElement.focus();
-        canvasElement.requestPointerLock?.();
         Module._I_WebEnableAudio?.();
         Module.SDL3?.audioContext?.resume?.();
 
-        if (typeof Module._I_WebOpenMenu === "function") {
-          requestAnimationFrame(() => Module._I_WebOpenMenu());
+        Module._I_WebOpenMenu?.();
+      }
+
+      function gameHasKeyboardFocus() {
+        return playStarted
+          && (!playOverlay || playOverlay.hidden)
+          && (!captureOverlay || captureOverlay.hidden)
+          && (!loadingDialog || loadingDialog.hidden)
+          && (!errorDialog || errorDialog.hidden)
+          && document.getElementById("wad-dialog")?.hidden !== false;
+      }
+
+      function keepGameKey(event) {
+        if (event.code === "Tab" && gameHasKeyboardFocus()) {
+          event.preventDefault();
+          canvasElement.focus();
         }
+      }
+
+      function updateCaptureOverlay() {
+        if (!playStarted) {
+          return;
+        }
+
+        const needsCapture = Boolean(Module._I_WebMouseShouldBeCaptured?.());
+        const menuActive = Boolean(Module._I_WebMenuActive?.());
+        const captured = document.pointerLockElement === canvasElement;
+        const show = !menuActive && needsCapture && !captured;
+
+        captureOverlay.hidden = !show;
+        Module._I_WebSetPaused?.(show ? 1 : 0);
+
+        if (show) {
+          captureButton.focus();
+          Module.setStatus("Paused");
+        } else if (captured) {
+          canvasElement.focus();
+          Module.setStatus("Running...");
+        }
+      }
+
+      function updatePointerLockState(openMenuOnLoss = false) {
+        const captured = document.pointerLockElement === canvasElement;
+
+        Module._I_WebNotifyPointerLock?.(captured ? 1 : 0);
+
+        if (!captured
+            && openMenuOnLoss
+            && document.hasFocus()
+            && !document.hidden) {
+          Module._I_WebShowMenu?.();
+        }
+
+        updateCaptureOverlay();
+      }
+
+      Module.onWoofMenuStateChanged = updateCaptureOverlay;
+
+      function requestMouseCapture() {
+        canvasElement.focus();
+        const request = canvasElement.requestPointerLock();
+
+        request?.catch(() => updatePointerLockState());
+      }
+
+      function sendMenuKey() {
+        captureOverlay.hidden = true;
+        Module._I_WebSetPaused?.(0);
+        canvasElement.focus();
+        Module._I_WebOpenMenu?.();
       }
 
       playButton.addEventListener("click", (event) => {
@@ -554,6 +633,11 @@
       playOverlay.addEventListener("pointerdown", (event) => {
         event.preventDefault();
         startFromUserGesture();
+      });
+
+      captureOverlay.addEventListener("click", (event) => {
+        event.preventDefault();
+        requestMouseCapture();
       });
 
       canvasElement.addEventListener("pointerdown", () => {
@@ -569,13 +653,20 @@
           await document.exitFullscreen();
         } else {
           await canvasWrapElement.requestFullscreen();
-          canvasElement.requestPointerLock?.();
         }
         requestResizeCanvas("fullscreen");
       });
 
+      window.addEventListener("keydown", keepGameKey, true);
+      window.addEventListener("keyup", keepGameKey, true);
+
       window.addEventListener("keydown", (event) => {
         if (!playStarted && playOverlay && !playOverlay.hidden) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (event.code === "Escape" || event.code === "Backquote") {
+            handledMenuKeyDown.add(event.code);
+          }
           startFromUserGesture();
           return;
         }
@@ -584,11 +675,43 @@
             && typeof Module !== "undefined"
             && typeof Module._I_WebOpenMenu === "function") {
           event.preventDefault();
-          Module._I_WebOpenMenu();
+          event.stopImmediatePropagation();
+          handledMenuKeyDown.add(event.code);
+
+          if (!event.repeat) {
+            sendMenuKey();
+          }
+          return;
         }
-      });
+
+        if (!captureOverlay.hidden) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      }, true);
+
+      window.addEventListener("keyup", (event) => {
+        if (event.code !== "Escape" && event.code !== "Backquote") {
+          return;
+        }
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
+
+        if (handledMenuKeyDown.delete(event.code)) {
+          return;
+        }
+
+        sendMenuKey();
+      }, true);
 
       document.addEventListener("fullscreenchange", () => requestResizeCanvas("fullscreen"));
+      document.addEventListener("pointerlockchange", () => {
+        updatePointerLockState(true);
+      });
+      document.addEventListener("pointerlockerror", () => {
+        updatePointerLockState(false);
+      });
       if ("ResizeObserver" in window) {
         new ResizeObserver(() => requestResizeCanvas("observer")).observe(canvasWrapElement);
       } else {

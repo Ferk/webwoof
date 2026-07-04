@@ -245,6 +245,8 @@ static boolean MouseShouldBeGrabbed(void)
 
 // [FG] mouse grabbing from Chocolate Doom 3.0
 
+static boolean currently_grabbed;
+
 static void SetShowCursor(boolean show)
 {
     // When the cursor is hidden, grab the input.
@@ -259,7 +261,6 @@ static void SetShowCursor(boolean show)
 //
 static void UpdateGrab(void)
 {
-    static boolean currently_grabbed = false;
     boolean grab;
 
     grab = MouseShouldBeGrabbed();
@@ -931,9 +932,73 @@ void I_WebNotifyCanvasResize(int width, int height)
 }
 
 EMSCRIPTEN_KEEPALIVE
+int I_WebMouseShouldBeCaptured(void)
+{
+    return MouseShouldBeGrabbed();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int I_WebMenuActive(void)
+{
+    return menuactive;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void I_WebShowMenu(void)
+{
+    if (!menuactive)
+    {
+        MN_StartControlPanel();
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void I_WebNotifyPointerLock(int active)
+{
+    currently_grabbed = active;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void I_WebSetPaused(int active)
+{
+    static int web_pause_active;
+    static int saved_paused;
+
+    if (active && !web_pause_active)
+    {
+        web_pause_active = true;
+        saved_paused = paused;
+        paused |= 2;
+
+        if (!saved_paused)
+        {
+            S_PauseSound();
+            S_PauseMusic();
+        }
+    }
+    else if (!active && web_pause_active)
+    {
+        web_pause_active = false;
+        paused = saved_paused;
+
+        if (!saved_paused)
+        {
+            S_ResumeSound();
+            S_ResumeMusic();
+        }
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
 void I_WebOpenMenu(void)
 {
     event_t event = {.type = ev_keydown};
+
+    if (!menuactive)
+    {
+        MN_StartControlPanel();
+        return;
+    }
 
     event.data1.i = KEY_ESCAPE;
     event.data2.i = KEY_ESCAPE;
@@ -951,6 +1016,18 @@ void I_FinishUpdate(void)
     {
         return;
     }
+
+#ifdef __EMSCRIPTEN__
+    static boolean old_menuactive;
+
+    if (menuactive != old_menuactive)
+    {
+        old_menuactive = menuactive;
+        EM_ASM({
+            Module.onWoofMenuStateChanged?.();
+        });
+    }
+#endif
 
     if (toggle_fullscreen)
     {

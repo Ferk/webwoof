@@ -1066,6 +1066,14 @@ void I_HandleKeyboardEvent(SDL_Event *sdlevent)
     switch (sdlevent->type)
     {
         case SDL_EVENT_KEY_DOWN:
+            if (menuactive && sdlevent->key.repeat
+                && (sdlevent->key.scancode == SDL_SCANCODE_UP
+                    || sdlevent->key.scancode == SDL_SCANCODE_DOWN
+                    || sdlevent->key.scancode == SDL_SCANCODE_LEFT
+                    || sdlevent->key.scancode == SDL_SCANCODE_RIGHT))
+            {
+                break;
+            }
             event.type = ev_keydown;
             event.data1.i = TranslateKey(sdlevent->key.scancode);
             event.data2.i = GetLocalizedKey(&sdlevent->key);
