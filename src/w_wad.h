@@ -72,6 +72,8 @@ typedef struct archive_s archive_t;
 
 typedef struct
 {
+    const char *wad_file;
+
     union
     {
         archive_t *archive;
@@ -85,6 +87,8 @@ typedef struct
         int index;
     } p2;
 
+    const char *filename;
+    int offset;
     int priority;
 } w_handle_t;
 
@@ -131,6 +135,8 @@ void W_ProcessInWads(const char *name, void (*process)(int lumpnum),
                      process_wad_t flags);
 
 void W_InitMultipleFiles(void);
+int W_LoadMapLump(const char *name);
+void W_RebuildLumpHash(void);
 
 // killough 4/17/98: if W_CheckNumForName() called with only
 // one argument, pass ns_global as the default namespace

@@ -36,6 +36,7 @@
 #include "p_pspr.h"
 #include "r_bmaps.h" // [crispy] R_BrightmapForTexName()
 #include "r_bsp.h"
+#include "r_data.h"
 #include "r_draw.h"
 #include "r_main.h"
 #include "r_segs.h"
@@ -615,6 +616,10 @@ static void R_ProjectSprite(mobj_t* thing, int lightlevel_override)
     }
 
   txc = tx; // [FG] sprite center coordinate
+  if (lump < 0)
+    return;
+
+  R_CacheSpriteLump(lump);
 
   // calculate edges of the shape
   // [crispy] fix sprite offsets for mirrored sprites
@@ -874,6 +879,8 @@ void R_DrawPSprite(pspdef_t *psp, int lightlevel_override)
 
   lump = sprframe->lump[0];
   flip = (boolean) sprframe->flip[0];
+  if (lump < 0)
+    return;
 
   fixed_t sx2, sy2;
 
@@ -890,6 +897,7 @@ void R_DrawPSprite(pspdef_t *psp, int lightlevel_override)
 
   // calculate edges of the shape
   tx = sx2 - 160*FRACUNIT; // [FG] centered weapon sprite
+  R_CacheSpriteLump(lump);
 
   tx -= spriteoffset[lump];
   x1 = (centerxfrac + FixedMul (tx,pspritescale))>>FRACBITS;

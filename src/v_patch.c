@@ -249,11 +249,36 @@ patch_t *V_LinearToTransPatch(const byte *data, int width, int height,
     return (patch_t *)output;
 }
 
+static const byte builtin_dummy_patch[] =
+{
+    1, 0, 1, 0,     // width, height
+    0, 0, 0, 0,     // leftoffset, topoffset
+    12, 0, 0, 0,    // column offset
+    0, 1, 0, 0, 0,  // one pixel post
+    0xff            // end column
+};
+
+static patch_t *BuiltinDummyPatch(void)
+{
+    return (patch_t *)builtin_dummy_patch;
+}
+
 static patch_t *DummyPatch(int lump, pu_tag tag)
 {
     int num = (W_CheckNumForName)("TNT1A0", ns_sprites);
-    int len = W_LumpLength(num);
-    patch_t *dummy = V_CachePatchNum(num, PU_CACHE);
+    int len;
+    patch_t *dummy;
+
+    if (num < 0)
+    {
+        len = sizeof(builtin_dummy_patch);
+        dummy = BuiltinDummyPatch();
+    }
+    else
+    {
+        len = W_LumpLength(num);
+        dummy = V_CachePatchNum(num, PU_CACHE);
+    }
 
     Z_Malloc(len, tag, &lumpcache[lump]);
     memcpy(lumpcache[lump], dummy, len);
@@ -664,6 +689,11 @@ static void TranslatePatch(patch_t *patch, const byte *translate)
 
 patch_t *V_CachePatchNum(int lump, pu_tag tag)
 {
+    if (lump < 0)
+    {
+        return BuiltinDummyPatch();
+    }
+
     if (lump >= numlumps)
     {
         I_Error("%d >= numlumps", lump);

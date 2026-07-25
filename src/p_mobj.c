@@ -38,6 +38,7 @@
 #include "p_spec.h"
 #include "p_tick.h"
 #include "r_defs.h"
+#include "r_data.h"
 #include "r_main.h"
 #include "r_state.h"
 #include "s_musinfo.h" // [crispy] S_ParseMusInfo()
@@ -68,6 +69,7 @@ void P_SetActualHeight(mobj_t *mobj)
     }
     if (sprframe)
     {
+        R_CacheSpriteLump(sprframe->lump[0]);
         mobj->actualheight = spritetopoffset[sprframe->lump[0]];
     }
     else

@@ -761,10 +761,13 @@ char *D_FindIWADFile(void)
         // Search through IWAD dirs for an IWAD with the given name.
 
         char *iwadfile = myargv[iwadparm + 1];
+        boolean iwad_is_dir = M_DirExists(iwadfile);
 
-        char *file = AddDefaultExtension(iwadfile, ".wad");
+        char *file = iwad_is_dir
+            ? M_StringDuplicate(iwadfile)
+            : AddDefaultExtension(iwadfile, ".wad");
 
-        result = D_FindWADByName(file);
+        result = iwad_is_dir ? M_StringDuplicate(file) : D_FindWADByName(file);
 
         if (result == NULL)
         {
@@ -772,7 +775,8 @@ char *D_FindIWADFile(void)
         }
         else
         {
-            char *iwad_dir = M_DirName(result);
+            char *iwad_dir = iwad_is_dir ? M_StringDuplicate(result)
+                                         : M_DirName(result);
             array_push(iwad_dirs_append, iwad_dir);
         }
 

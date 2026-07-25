@@ -19,6 +19,7 @@
 //-----------------------------------------------------------------------------
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "doomdata.h"
@@ -271,6 +272,20 @@ void P_InitSubsectorLines(void)
 
 // [FG] support extended nodes
 
+static byte *ReadLumpTemp(int lump)
+{
+    const int size = W_LumpLength(lump);
+    byte *data = malloc(size);
+
+    if (!data)
+    {
+        I_Error("Failed to allocate temporary lump buffer");
+    }
+
+    W_ReadLump(lump, data);
+    return data;
+}
+
 void P_CheckBSPFormat_Binary(map_t *map)
 {
     map->bsp_format = BSP_DOOMBSP;
@@ -300,7 +315,7 @@ void P_CheckBSPFormat_Binary(map_t *map)
 
         if (size_subs >= sizeof(mapsubsector_t))
         {
-            byte *lump_data = W_CacheLumpNum(map->ssectors, PU_STATIC);
+            byte *lump_data = ReadLumpTemp(map->ssectors);
 
             if (!memcmp(lump_data, "XGLN", 4))
             {
@@ -333,7 +348,7 @@ void P_CheckBSPFormat_Binary(map_t *map)
                 map->znodes = map->ssectors;
             }
 
-            Z_Free(lump_data);
+            free(lump_data);
         }
         else
         {
@@ -347,7 +362,7 @@ void P_CheckBSPFormat_Binary(map_t *map)
 
         if (size_nodes >= sizeof(mapnode_t))
         {
-            byte *lump_data = W_CacheLumpNum(map->nodes, PU_STATIC);
+            byte *lump_data = ReadLumpTemp(map->nodes);
 
             if (!memcmp(lump_data, "xNd4\0\0\0\0", 8))
             {
@@ -364,7 +379,7 @@ void P_CheckBSPFormat_Binary(map_t *map)
                 map->znodes = map->nodes;
             }
 
-            Z_Free(lump_data);
+            free(lump_data);
         }
         else
         {
@@ -381,7 +396,7 @@ void P_CheckBSPFormat_Binary(map_t *map)
 
 void P_CheckBSPFormat_UDMF(map_t *map)
 {
-    byte *lump_data = W_CacheLumpNum(map->znodes, PU_STATIC);
+    byte *lump_data = ReadLumpTemp(map->znodes);
     if (!memcmp(lump_data, "XNOD", 4))
     {
         map->bsp_format = BSP_XNOD;
@@ -414,7 +429,7 @@ void P_CheckBSPFormat_UDMF(map_t *map)
     {
         map->bsp_format = BSP_ZGL3;
     }
-    Z_Free(lump_data);
+    free(lump_data);
 }
 
 // [FG] recalculate seg offsets

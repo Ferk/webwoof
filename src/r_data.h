@@ -48,6 +48,7 @@ extern texture_t **textures;
 // Retrieve column data for span blitting.
 byte *R_GetColumn(int tex, int col);
 byte *R_GetColumnMasked(int tex, int col);
+void R_CacheSpriteLump(int lump);
 
 // I/O, setting up the stuff.
 void R_InitData (void);

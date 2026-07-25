@@ -151,6 +151,11 @@ static int CheckSound(const char *name)
 
 void DECL_InstallSounds(void)
 {
+    if (!sounds)
+    {
+        return;
+    }
+
     decl_sound_t *sound;
     hashmap_foreach(sound, sounds)
     {

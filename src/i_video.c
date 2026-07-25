@@ -1948,7 +1948,11 @@ void I_BindVideoVariables(void)
               "Vertical resolution");
     BIND_BOOL_GENERAL(dynamic_resolution, true, "Dynamic resolution");
     BIND_BOOL(correct_aspect_ratio, true, "Aspect ratio correction");
+#ifdef __EMSCRIPTEN__
+    BIND_BOOL(fullscreen, false, "Fullscreen");
+#else
     BIND_BOOL(fullscreen, true, "Fullscreen");
+#endif
     BIND_BOOL_GENERAL(use_vsync, true,
         "Vertical sync to prevent display tearing");
     M_BindBool("uncapped", &default_uncapped, &uncapped, true, ss_gen, wad_no,

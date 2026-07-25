@@ -31,6 +31,10 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+
+#define WEB_INIT_LOG(message) ((void)0)
+#else
+#define WEB_INIT_LOG(message) I_Printf(VB_INFO, "%s", message)
 #endif
 
 #include "am_map.h"
@@ -1230,8 +1234,15 @@ static void M_AddLooseFiles(void)
 
 static void AutoLoadWADs(const char *path)
 {
+    boolean loaded = false;
     glob_t * glob = I_StartMultiGlob(path, GLOB_FLAG_NOCASE|GLOB_FLAG_SORTED,
                                      "*.wad", "*.zip", "*.pk3");
+
+    if (!glob)
+    {
+        return;
+    }
+
     for (;;)
     {
         const char *filename = I_NextGlob(glob);
@@ -1244,10 +1255,14 @@ static void AutoLoadWADs(const char *path)
         {
             I_Error("Failed to load %s", filename);
         }
+        loaded = true;
     }
     I_EndGlob(glob);
 
-    W_AddPath(path);
+    if (loaded)
+    {
+        W_AddPath(path);
+    }
 }
 
 static void LoadIWadBase(void)
@@ -1651,13 +1666,17 @@ void D_DoomMain(void)
   I_Printf(VB_INFO, "W_Init: Init WADfiles.");
 
   LoadBaseFile();
+  WEB_INIT_LOG("W_Init: Base resources loaded.");
 
   IdentifyVersion();
+  WEB_INIT_LOG("W_Init: IWAD identified.");
 
   // [FG] emulate a specific version of Doom
   InitGameVersion();
+  WEB_INIT_LOG("W_Init: Game version selected.");
 
   DSDH_Init();
+  WEB_INIT_LOG("W_Init: DSDH initialized.");
 
   modifiedgame = false;
 
@@ -2044,10 +2063,12 @@ void D_DoomMain(void)
   noblit = M_CheckParm ("-noblit");
 
   M_InitConfig();
+  WEB_INIT_LOG("M_InitConfig: Config initialized.");
 
   I_PutChar(VB_INFO, '\n');
 
   M_LoadDefaults();  // load before initing other systems
+  WEB_INIT_LOG("M_LoadDefaults: Defaults loaded.");
 
   bodyquesize = default_bodyquesize; // killough 10/98
 
@@ -2056,6 +2077,7 @@ void D_DoomMain(void)
   // init subsystems
 
   W_InitMultipleFiles();
+  WEB_INIT_LOG("W_InitMultipleFiles: Lump directory ready.");
 
   // Check for wolf levels
   haswolflevels = (W_CheckNumForName("map31") >= 0);
@@ -2094,31 +2116,40 @@ void D_DoomMain(void)
   {
     W_ProcessInWads("DEHACKED", DEH_LoadLump, PROCESS_IWAD);
   }
+  WEB_INIT_LOG("DEH_Init: IWAD DEHACKED processed.");
   AutoloadIWadDir(DEH_AutoLoadPatches);
+  WEB_INIT_LOG("DEH_Init: IWAD autoload processed.");
 
   if (!M_ParmExists("-nodeh"))
   {
     W_ProcessInWads("DEHACKED", DEH_LoadLump, PROCESS_PWAD);
   }
+  WEB_INIT_LOG("DEH_Init: PWAD DEHACKED processed.");
   AutoloadPWadDir(DEH_AutoLoadPatches);
+  WEB_INIT_LOG("DEH_Init: PWAD autoload processed.");
 
   DEH_ParseCommandLine();
+  WEB_INIT_LOG("DEH_Init: Command line processed.");
 
   DEH_PostProcess();
+  WEB_INIT_LOG("DEH_Init: Post-process done.");
 
   //
   // End DeHackEd Loading
   //
 
   W_ProcessInWads("DECLARE", DECL_Parse, PROCESS_IWAD | PROCESS_PWAD);
+  WEB_INIT_LOG("DECL_Init: DECLARE processed.");
 
   DECL_Install();
+  WEB_INIT_LOG("DECL_Init: Installed.");
 
   // Ambient
   P_InitAmbientSoundMobjInfo();
 
   // Moved after WAD initialization because we are checking the COMPLVL lump
   G_ReloadDefaults(false); // killough 3/4/98: set defaults just loaded.
+  WEB_INIT_LOG("G_ReloadDefaults: Runtime defaults loaded.");
   // jff 3/24/98 this sets startskill if it was -1
 
   // Check for -file in shareware
@@ -2154,12 +2185,16 @@ void D_DoomMain(void)
   {
     W_ProcessInWads("UMAPINFO", G_ParseMapInfo, PROCESS_IWAD | PROCESS_PWAD);
   }
+  WEB_INIT_LOG("G_ParseMapInfo: Map info processed.");
 
   G_ParseCompDatabase();
+  WEB_INIT_LOG("G_ParseCompDatabase: Compatibility data processed.");
 
   D_SetSavegameDirectory();
+  WEB_INIT_LOG("D_SetSavegameDirectory: Save path ready.");
 
   V_InitColorTranslation(); //jff 4/24/98 load color translation lumps
+  WEB_INIT_LOG("V_InitColorTranslation: Color translation ready.");
 
   // killough 2/22/98: copyright / "modified game" / SPA banners removed
 

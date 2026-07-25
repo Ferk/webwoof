@@ -5,22 +5,20 @@
   moduleObject.noInitialRun = true;
   moduleObject.onRuntimeInitialized = function () {
     if (previousOnRuntimeInitialized) {
-      previousOnRuntimeInitialized.call(this);
+      try {
+        previousOnRuntimeInitialized.call(this);
+      } catch (error) {
+        console.warn(error);
+      }
     }
 
-    try {
-      callMain(moduleObject.arguments || []);
-      requestAnimationFrame(() => {
-        if (moduleObject.showPlayOverlay) {
-          moduleObject.showPlayOverlay();
-        }
-      });
-    } catch (error) {
-      if (moduleObject.showFatalError) {
-        moduleObject.showFatalError(error.message || String(error));
+    updateLoading("Starting engine...", 0.98, 1);
+    callMain(moduleObject.arguments || []);
+    requestAnimationFrame(() => {
+      if (moduleObject.showPlayOverlay) {
+        moduleObject.showPlayOverlay();
       }
-      throw error;
-    }
+    });
   };
 
   const iwadNames = [
@@ -47,9 +45,9 @@
     }
   }
 
-  function updateLoading(label, loaded, total) {
+  function updateLoading(label, loaded, total, unit) {
     if (moduleObject.updateLoading) {
-      moduleObject.updateLoading(label, loaded, total);
+      moduleObject.updateLoading(label, loaded, total, unit);
     } else {
       setStatus(label);
     }
@@ -75,11 +73,10 @@
     return match.map((arg) => arg.replace(/^(['"])(.*)\1$/, "$2"));
   }
 
-  function sanitizeFilename(name) {
-    const fallback = "web-iwad.wad";
+  function sanitizeFilename(name, fallback = "web-iwad.wad") {
     const base = (name || fallback).split(/[\\/]/).pop() || fallback;
     const clean = base.replace(/[^A-Za-z0-9._-]/g, "_");
-    return clean.toLowerCase().endsWith(".wad") ? clean : `${clean}.wad`;
+    return /\.[A-Za-z0-9]+$/.test(clean) ? clean : `${clean}.wad`;
   }
 
   function rawFilenameFromUrl(url, fallback = "download") {
@@ -87,6 +84,16 @@
       const parsed = new URL(url, globalThis.location.href);
       const base = decodeURIComponent(parsed.pathname.split("/").pop() || "");
       return base || fallback;
+    } catch (_error) {
+      return fallback;
+    }
+  }
+
+  function rawDirectoryNameFromUrl(url, fallback = "web-iwad") {
+    try {
+      const parsed = new URL(url, globalThis.location.href);
+      const parts = parsed.pathname.split("/").filter(Boolean);
+      return decodeURIComponent(parts.pop() || fallback);
     } catch (_error) {
       return fallback;
     }
@@ -120,6 +127,229 @@
     }
   }
 
+  function isDirectoryUrl(url) {
+    try {
+      return new URL(url, globalThis.location.href).pathname.endsWith("/");
+    } catch (_error) {
+      return url.endsWith("/");
+    }
+  }
+
+  function joinUrl(base, path) {
+    const url = new URL(base, globalThis.location.href);
+    if (!url.pathname.endsWith("/")) {
+      url.pathname += "/";
+    }
+
+    for (const part of path.split("/")) {
+      url.pathname += `${encodeURIComponent(part)}/`;
+    }
+
+    url.pathname = url.pathname.slice(0, -1);
+    return normalizedFetchUrl(url.href);
+  }
+
+  function safeRelativePath(path) {
+    if (typeof path !== "string") {
+      throw new Error(`Invalid directory manifest path: ${path}`);
+    }
+
+    const clean = path.replace(/^\/+/, "");
+    const parts = clean.split("/");
+
+    if (!clean
+        || clean.endsWith("/")
+        || parts.some((part) => !part || part === "." || part === "..")) {
+      throw new Error(`Invalid directory manifest path: ${path}`);
+    }
+
+    return parts.map((part) => part.replace(/[^A-Za-z0-9._^\\[\\]-]/g, "_")).join("/");
+  }
+
+  function normalizeDirectoryEntry(entry) {
+    if (typeof entry === "string") {
+      const path = safeRelativePath(entry);
+      return { path, mountPath: path.toLowerCase() };
+    }
+
+    if (!entry || typeof entry !== "object") {
+      throw new Error("Invalid directory manifest entry.");
+    }
+
+    const path = entry.path || entry.name || entry.file;
+    const size = Number(entry.size);
+    return {
+      path: safeRelativePath(path),
+      mountPath: safeRelativePath(path).toLowerCase(),
+      size: Number.isFinite(size) && size >= 0 ? size : undefined,
+    };
+  }
+
+  function xhrBytes(method, url, range) {
+    const urls = Array.isArray(url) ? url : [url];
+    let lastStatus = 0;
+    let lastUrl = urls[0];
+
+    for (const candidate of urls) {
+      lastUrl = candidate;
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, candidate, false);
+      if (range) {
+        xhr.setRequestHeader("Range", range);
+      }
+      if (method !== "HEAD" && xhr.overrideMimeType) {
+        xhr.overrideMimeType("text/plain; charset=x-user-defined");
+      }
+      xhr.send(null);
+
+      lastStatus = xhr.status;
+      if (!(xhr.status >= 200 && xhr.status < 300 || xhr.status === 304)) {
+        continue;
+      }
+
+      return xhr;
+    }
+
+    throw new Error(`HTTP ${lastStatus} while fetching ${lastUrl}`);
+  }
+
+  function xhrResponseBytes(xhr) {
+    if (xhr.response instanceof ArrayBuffer) {
+      return new Uint8Array(xhr.response);
+    }
+
+    if (ArrayBuffer.isView(xhr.response)) {
+      return new Uint8Array(xhr.response.buffer, xhr.response.byteOffset, xhr.response.byteLength);
+    }
+
+    const text = xhr.responseText || "";
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      bytes[i] = text.charCodeAt(i) & 0xff;
+    }
+    return bytes;
+  }
+
+  function createLazyHttpFile(parent, name, url, knownSize) {
+    const node = FS.createFile(parent, name, {}, true, false);
+    const streamOps = { ...node.stream_ops };
+    const chunks = [];
+    const chunkSize = 32 * 1024;
+    let size = knownSize;
+    let rangeSupported = true;
+    let fullFile = null;
+
+    function loadMetadata() {
+      if (size !== undefined) {
+        return;
+      }
+
+      const xhr = xhrBytes("HEAD", url);
+      const length = Number(xhr.getResponseHeader("Content-Length"));
+      const ranges = xhr.getResponseHeader("Accept-Ranges");
+      rangeSupported = ranges === "bytes";
+
+      if (!Number.isFinite(length) || length < 0) {
+        fullFile = xhrResponseBytes(xhrBytes("GET", url));
+        size = fullFile.byteLength;
+        rangeSupported = false;
+        return;
+      }
+
+      size = length;
+    }
+
+    function readChunk(chunk) {
+      loadMetadata();
+
+      if (fullFile) {
+        return fullFile.subarray(chunk * chunkSize, Math.min(size, (chunk + 1) * chunkSize));
+      }
+
+      if (!chunks[chunk]) {
+        const start = chunk * chunkSize;
+        const end = Math.min(size - 1, start + chunkSize - 1);
+        const xhr = rangeSupported
+          ? xhrBytes("GET", url, `bytes=${start}-${end}`)
+          : xhrBytes("GET", url);
+        const bytes = xhrResponseBytes(xhr);
+
+        if (rangeSupported && xhr.status === 206) {
+          chunks[chunk] = bytes;
+        } else {
+          fullFile = bytes;
+          rangeSupported = false;
+          size = fullFile.byteLength;
+          return fullFile.subarray(start, Math.min(size, end + 1));
+        }
+      }
+
+      return chunks[chunk];
+    }
+
+    Object.defineProperty(node, "usedBytes", {
+      get() {
+        loadMetadata();
+        return size;
+      },
+      set(value) {
+        size = value;
+      },
+    });
+
+    streamOps.read = (_stream, buffer, offset, length, position) => {
+      loadMetadata();
+      if (position >= size) {
+        return 0;
+      }
+
+      const bytesToRead = Math.min(length, size - position);
+      let copied = 0;
+      while (copied < bytesToRead) {
+        const absolute = position + copied;
+        const chunk = Math.floor(absolute / chunkSize);
+        const chunkOffset = absolute % chunkSize;
+        const data = readChunk(chunk);
+        const available = Math.min(data.byteLength - chunkOffset, bytesToRead - copied);
+        if (available <= 0) {
+          throw new Error(`Could not read ${url} at byte ${absolute}`);
+        }
+        buffer.set(data.subarray(chunkOffset, chunkOffset + available), offset + copied);
+        copied += available;
+      }
+      return copied;
+    };
+
+    streamOps.mmap = (_stream, length, position) => {
+      const ptr = mmapAlloc(length);
+      if (!ptr) {
+        throw new FS.ErrnoError(48);
+      }
+      streamOps.read(_stream, HEAP8, ptr, length, position);
+      return { ptr, allocated: true };
+    };
+
+    node.stream_ops = streamOps;
+    return node;
+  }
+
+  function mountRemoteFile(root, file, url, size) {
+    const path = `${root}/${file}`;
+    const dir = path.split("/").slice(0, -1).join("/");
+    const name = path.split("/").pop();
+    ensureDir(dir);
+
+    try {
+      if (typeof FS.createLazyFile === "function") {
+        FS.createLazyFile(dir, name, url, true, false);
+        return;
+      }
+    } catch (_error) {
+    }
+
+    createLazyHttpFile(dir, name, url, size);
+  }
+
   function rootWads() {
     if (!globalThis.FS) {
       return [];
@@ -137,21 +367,6 @@
       }
     }
     return paths[0] || null;
-  }
-
-  function preferredWadEntry(entries) {
-    const lowerToEntry = new Map(entries.map((entry) => [
-      entry.name.split("/").pop().toLowerCase(),
-      entry,
-    ]));
-
-    for (const name of iwadNames) {
-      if (lowerToEntry.has(name)) {
-        return lowerToEntry.get(name);
-      }
-    }
-
-    return entries[0] || null;
   }
 
   function setWadArgument(path) {
@@ -231,15 +446,7 @@
     throw new Error("ZIP archive is missing its central directory.");
   }
 
-  function decodeZipName(data, flags) {
-    if (flags & 0x0800) {
-      return new TextDecoder("utf-8").decode(data);
-    }
-
-    return Array.from(data, (byte) => String.fromCharCode(byte)).join("");
-  }
-
-  function zipEntries(bytes, filename) {
+  function validateZip(bytes, filename) {
     const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const end = findZipEnd(data);
@@ -249,97 +456,6 @@
     if (entryCount === 0xffff || directoryOffset === 0xffffffff) {
       throw new Error(`${filename} uses ZIP64, which is not supported by this loader yet.`);
     }
-
-    let offset = directoryOffset;
-    const entries = [];
-
-    for (let i = 0; i < entryCount; ++i) {
-      if (offset + 46 > data.byteLength || view.getUint32(offset, true) !== 0x02014b50) {
-        throw new Error(`${filename} has an invalid ZIP central directory.`);
-      }
-
-      const flags = view.getUint16(offset + 8, true);
-      const method = view.getUint16(offset + 10, true);
-      const compressedSize = view.getUint32(offset + 20, true);
-      const uncompressedSize = view.getUint32(offset + 24, true);
-      const nameLength = view.getUint16(offset + 28, true);
-      const extraLength = view.getUint16(offset + 30, true);
-      const commentLength = view.getUint16(offset + 32, true);
-      const localHeaderOffset = view.getUint32(offset + 42, true);
-      const nameStart = offset + 46;
-      const nameEnd = nameStart + nameLength;
-
-      if (nameEnd > data.byteLength) {
-        throw new Error(`${filename} has a truncated ZIP entry name.`);
-      }
-
-      const name = decodeZipName(data.subarray(nameStart, nameEnd), flags);
-
-      if (!name.endsWith("/") && name.toLowerCase().endsWith(".wad")) {
-        entries.push({
-          compressedSize,
-          flags,
-          localHeaderOffset,
-          method,
-          name,
-          uncompressedSize,
-        });
-      }
-
-      offset = nameEnd + extraLength + commentLength;
-    }
-
-    return entries;
-  }
-
-  async function inflateRaw(bytes) {
-    if (!("DecompressionStream" in globalThis)) {
-      throw new Error("This browser cannot decompress deflated ZIP entries.");
-    }
-
-    const stream = new Blob([bytes])
-      .stream()
-      .pipeThrough(new DecompressionStream("deflate-raw"));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
-  }
-
-  async function readZipEntry(bytes, entry, archiveName) {
-    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const offset = entry.localHeaderOffset;
-
-    if (offset + 30 > data.byteLength || view.getUint32(offset, true) !== 0x04034b50) {
-      throw new Error(`${archiveName} has an invalid local ZIP header for ${entry.name}.`);
-    }
-
-    const nameLength = view.getUint16(offset + 26, true);
-    const extraLength = view.getUint16(offset + 28, true);
-    const dataOffset = offset + 30 + nameLength + extraLength;
-    const dataEnd = dataOffset + entry.compressedSize;
-
-    if (dataEnd > data.byteLength) {
-      throw new Error(`${entry.name} is truncated inside ${archiveName}.`);
-    }
-
-    const compressed = data.subarray(dataOffset, dataEnd);
-
-    if (entry.flags & 0x0001) {
-      throw new Error(`${entry.name} is encrypted inside ${archiveName}; encrypted ZIP entries are not supported.`);
-    }
-
-    if (entry.method === 0) {
-      return compressed;
-    }
-
-    if (entry.method === 8) {
-      const inflated = await inflateRaw(compressed);
-      if (entry.uncompressedSize && inflated.byteLength !== entry.uncompressedSize) {
-        throw new Error(`${entry.name} did not decompress to the expected size.`);
-      }
-      return inflated;
-    }
-
-    throw new Error(`${entry.name} uses unsupported ZIP compression method ${entry.method}.`);
   }
 
   async function writeWadOrZip(filename, bytes) {
@@ -347,18 +463,118 @@
       return writeWad(filename, bytes);
     }
 
-    const entries = zipEntries(bytes, filename);
-    const entry = preferredWadEntry(entries);
+    validateZip(bytes, filename);
 
-    if (!entry) {
-      throw new Error(`${filename} does not contain any .wad files.`);
+    const path = `/${sanitizeFilename(filename, "web-iwad.zip")}`;
+    FS.writeFile(path, new Uint8Array(bytes));
+    setWadArgument(path);
+    setStatus(`Loaded ${path}`);
+    return path;
+  }
+
+  async function fetchDirectoryManifest(url) {
+    const manifestUrl = joinUrl(url, "woof-pk3dir.json");
+    const response = await fetch(manifestUrl);
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} while fetching woof-pk3dir.json`);
     }
 
-    updateLoading(`Extracting ${entry.name}...`, 0, entry.uncompressedSize);
-    const wadBytes = await readZipEntry(bytes, entry, filename);
-    updateLoading(`Extracting ${entry.name}...`, wadBytes.byteLength, wadBytes.byteLength);
+    const manifest = await response.json();
+    const files = Array.isArray(manifest) ? manifest : manifest.files;
 
-    return writeWad(entry.name, wadBytes);
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new Error("woof-pk3dir.json does not contain any files.");
+    }
+
+    return files;
+  }
+
+  async function listDirectory(url, seen = new Set(), prefix = "") {
+    const indexUrl = normalizedFetchUrl(url);
+    const absolute = new URL(indexUrl, globalThis.location.href).href;
+
+    if (seen.has(absolute)) {
+      return [];
+    }
+    seen.add(absolute);
+
+    const response = await fetch(indexUrl);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} while listing ${url}`);
+    }
+
+    const html = await response.text();
+    const document = new DOMParser().parseFromString(html, "text/html");
+    const files = [];
+
+    for (const link of document.querySelectorAll("a[href]")) {
+      const href = link.getAttribute("href");
+      if (!href || href.startsWith("?") || href.startsWith("#")) {
+        continue;
+      }
+
+      const child = new URL(href, absolute);
+      if (child.origin !== new URL(absolute).origin
+          || !child.pathname.startsWith(new URL(absolute).pathname)
+          || child.pathname === new URL(absolute).pathname) {
+        continue;
+      }
+
+      const relative = decodeURIComponent(
+        child.pathname.slice(new URL(absolute).pathname.length)
+      );
+
+      if (relative === "../" || relative.startsWith("../")) {
+        continue;
+      }
+
+      if (child.pathname.endsWith("/")) {
+        files.push(...await listDirectory(child.href, seen, `${prefix}${relative}`));
+      } else {
+        files.push(`${prefix}${relative}`);
+      }
+    }
+
+    return files;
+  }
+
+  async function directoryFiles(url) {
+    try {
+      return await fetchDirectoryManifest(url);
+    } catch (manifestError) {
+      console.warn(manifestError.message);
+      const files = await listDirectory(url);
+      if (files.length === 0) {
+        throw new Error(
+          `${url} does not expose a directory listing. Add woof-pk3dir.json with a files array.`
+        );
+      }
+      return files;
+    }
+  }
+
+  async function loadDirectory(url) {
+    const files = (await directoryFiles(url)).map(normalizeDirectoryEntry);
+    const root = `/${sanitizeFilename(rawDirectoryNameFromUrl(url), "web-iwad").replace(/\.[A-Za-z0-9]+$/, "")}`;
+
+    ensureDir(root);
+
+    updateLoading("Mounting directory...", 0, files.length, "items");
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const urls = [
+        joinUrl(url, file.path),
+        joinUrl(url, file.mountPath),
+      ].filter((candidate, index, all) => all.indexOf(candidate) === index);
+      mountRemoteFile(root, file.mountPath, urls, file.size);
+      updateLoading("Mounting directory...", i + 1, files.length, "items");
+    }
+
+    updateLoading("Mounted directory.", files.length, files.length, "items");
+    setWadArgument(root);
+    setStatus(`Mounted ${root}`);
+    return root;
   }
 
   async function readResponseBytes(response, label) {
@@ -416,6 +632,10 @@
   async function loadUrl(url) {
     if (!url.trim()) {
       throw new Error("Enter a WAD URL first.");
+    }
+
+    if (isDirectoryUrl(url)) {
+      return loadDirectory(url);
     }
 
     updateLoading("Downloading file...", 0, 0);
@@ -559,6 +779,14 @@
     addRunDependency("woof-wad-loader");
     prepareWad()
       .then(() => prepareSoundFont())
+      .then(() => {
+        updateLoading("Starting engine...", 0.98, 1);
+        try {
+          moduleObject.setStatus?.("Starting engine...");
+        } catch (error) {
+          console.warn(error);
+        }
+      })
       .catch((error) => showDialog(error.message))
       .finally(() => removeRunDependency("woof-wad-loader"));
   });

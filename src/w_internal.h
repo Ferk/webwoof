@@ -28,6 +28,7 @@ typedef struct w_module_s
     boolean (*AddDir)(w_handle_t handle, const char *path,
                       const char *start_marker, const char *end_marker);
     w_type_t (*Open)(const char *path, w_handle_t *handle);
+    int (*LoadMap)(const char *lumpname);
     void (*Read)(w_handle_t handle, void *dest, int size);
     void (*Close)(void);
 } w_module_t;

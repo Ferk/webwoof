@@ -682,6 +682,11 @@ static statenum_t ResolveGoto(const actor_t *actor, const statelink_t *link)
 
 void DECL_InstallStates(void)
 {
+    if (!actors)
+    {
+        return;
+    }
+
     // Pass 1: Calculate offsets and label positions
     actor_t *actor;
     hashmap_foreach(actor, actors)
@@ -786,6 +791,11 @@ void DECL_InstallStates(void)
 
 void DECL_ResolveMobjInfoStatePointers(void)
 {
+    if (!actors)
+    {
+        return;
+    }
+
     actor_t *actor;
     hashmap_foreach(actor, actors)
     {

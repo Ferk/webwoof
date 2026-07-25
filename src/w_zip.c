@@ -48,19 +48,105 @@ static void ConvertSlashes(char *path)
     }
 }
 
-static void AddWadInMem(w_handle_t handle, const char *name, int index,
-                        size_t data_size)
+static boolean FileInDir(const char *filename, const char *dir)
+{
+    char *path = M_StringDuplicate(filename);
+    ConvertSlashes(path);
+
+    boolean result;
+
+    if (!strcmp(dir, "."))
+    {
+        char *name = M_DirName(path);
+        result = !strcmp(name, ".");
+        free(name);
+    }
+    else
+    {
+        const size_t len = strlen(dir);
+        result = !strncasecmp(path, dir, len) && path[len] == '/';
+    }
+
+    free(path);
+
+    return result;
+}
+
+static boolean ValidSpriteFrame(char frame)
+{
+    return frame == '^'
+        || frame == '\\'
+        || frame == '['
+        || frame == ']'
+        || (frame >= 'A' && frame <= 'Z');
+}
+
+static boolean ValidSpriteRotation(char rotation)
+{
+    return rotation >= '0' && rotation <= '8';
+}
+
+static boolean ValidSpriteLumpName(const char *name)
+{
+    if (!name[4] || !name[5])
+    {
+        return false;
+    }
+
+    if (!ValidSpriteFrame(name[4]) || !ValidSpriteRotation(name[5]))
+    {
+        return false;
+    }
+
+    if (!name[6])
+    {
+        return true;
+    }
+
+    return name[7]
+        && ValidSpriteFrame(name[6])
+        && ValidSpriteRotation(name[7]);
+}
+
+static void ReadZipEntryRange(mz_zip_archive *zip, int index, int offset,
+                              void *dest, int size)
+{
+    byte buffer[4096];
+    mz_zip_reader_extract_iter_state *state;
+
+    state = mz_zip_reader_extract_iter_new(zip, index, 0);
+    if (!state)
+    {
+        I_Error("mz_zip_reader_extract_iter_new failed");
+    }
+
+    while (offset > 0)
+    {
+        const int chunk = MIN(offset, (int) sizeof(buffer));
+        if (mz_zip_reader_extract_iter_read(state, buffer, chunk) != chunk)
+        {
+            mz_zip_reader_extract_iter_free(state);
+            I_Error("mz_zip_reader_extract_iter_read failed");
+        }
+        offset -= chunk;
+    }
+
+    if (size > 0
+        && mz_zip_reader_extract_iter_read(state, dest, size) != size)
+    {
+        mz_zip_reader_extract_iter_free(state);
+        I_Error("mz_zip_reader_extract_iter_read failed");
+    }
+
+    mz_zip_reader_extract_iter_free(state);
+}
+
+static void AddWadFromZip(w_handle_t handle, const char *name, int index,
+                          size_t data_size)
 {
     I_Printf(VB_INFO, " - adding %s", name);
 
     mz_zip_archive *zip = handle.p1.archive->zip;
-
-    byte *data = malloc(data_size);
-
-    if (!mz_zip_reader_extract_to_mem(zip, index, data, data_size, 0))
-    {
-        I_Error("mz_zip_reader_extract_to_mem failed");
-    }
 
     wadinfo_t header;
 
@@ -69,7 +155,7 @@ static void AddWadInMem(w_handle_t handle, const char *name, int index,
         I_Error("Error reading header from %s", name);
     }
 
-    memcpy(&header, data, sizeof(header));
+    ReadZipEntryRange(zip, index, 0, &header, sizeof(header));
 
     if (strncmp(header.identification, "IWAD", 4)
         && strncmp(header.identification, "PWAD", 4))
@@ -81,7 +167,6 @@ static void AddWadInMem(w_handle_t handle, const char *name, int index,
     if (header.numlumps == 0)
     {
         I_Printf(VB_WARNING, "Wad file %s is empty", name);
-        free(data);
         return;
     }
 
@@ -89,11 +174,17 @@ static void AddWadInMem(w_handle_t handle, const char *name, int index,
     if (header.infotableofs + header.numlumps * sizeof(filelump_t) > data_size)
     {
         I_Printf(VB_WARNING, "Error seeking offset from %s", name);
-        free(data);
         return;
     }
 
-    filelump_t *fileinfo = (filelump_t *)(data + header.infotableofs);
+    const int length = header.numlumps * sizeof(filelump_t);
+    filelump_t *fileinfo = malloc(length);
+    if (!fileinfo)
+    {
+        I_Error("Failed to allocate file table from %s", name);
+    }
+
+    ReadZipEntryRange(zip, index, header.infotableofs, fileinfo, length);
 
     const char *wadname = M_StringDuplicate(name);
     array_push(wadfiles, wadname);
@@ -111,80 +202,100 @@ static void AddWadInMem(w_handle_t handle, const char *name, int index,
             I_Error("Error reading lump %d from %s", i, wadname);
         }
         item.size = size;
-        item.data = data + position;
 
-        item.handle = handle;
+        item.module = &w_zip_module;
+        w_handle_t local_handle = {.p1.archive = handle.p1.archive,
+                                   .p2.index = index,
+                                   .offset = position,
+                                   .priority = handle.priority};
+        item.handle = local_handle;
  
         // [FG] WAD file that contains the lump
         item.wad_file = wadname;
         array_push(lumpinfo, item);
     }
+
+    free(fileinfo);
 }
 
 static boolean W_ZIP_AddDir(w_handle_t handle, const char *path,
                             const char *start_marker, const char *end_marker)
 {
     archive_t *archive = handle.p1.archive;
-
     mz_zip_archive *zip = archive->zip;
-
-    boolean is_root = (path[0] == '.');
 
     char *dir = M_StringDuplicate(path);
     ConvertSlashes(dir);
 
     int startlump = numlumps;
 
-    for (int i = 0; i < mz_zip_reader_get_num_files(zip); ++i)
+    for (int pass = 0; pass < 2; ++pass)
     {
-        const record_t record = archive->directory[i];
-
-        mz_zip_archive_file_stat stat;
-        mz_zip_reader_file_stat(zip, record.index, &stat);
-
-        if (stat.m_is_directory)
+        for (int i = 0; i < mz_zip_reader_get_num_files(zip); ++i)
         {
-            continue;
+            const record_t record = archive->directory[i];
+
+            mz_zip_archive_file_stat stat;
+            mz_zip_reader_file_stat(zip, record.index, &stat);
+
+            if (stat.m_is_directory)
+            {
+                continue;
+            }
+
+            if (!FileInDir(record.filename, dir))
+            {
+                continue;
+            }
+
+            const boolean is_wad = M_StringCaseEndsWith(record.filename, ".wad");
+
+            if (is_wad != (pass == 0))
+            {
+                continue;
+            }
+
+            if (is_wad)
+            {
+                AddWadFromZip(handle, record.filename, record.index,
+                              stat.m_uncomp_size);
+                continue;
+            }
+
+            if (W_SkipFile(record.filename))
+            {
+                continue;
+            }
+
+            if (startlump == numlumps && start_marker)
+            {
+                W_AddMarker(start_marker);
+            }
+
+            lumpinfo_t item = {0};
+
+            W_ExtractFileBase(stat.m_filename, item.name);
+
+            if (start_marker && !strcmp(start_marker, "S_START")
+                && !ValidSpriteLumpName(item.name))
+            {
+                continue;
+            }
+
+            item.size = stat.m_uncomp_size;
+
+            item.module = &w_zip_module;
+            w_handle_t local_handle = {.p1.archive = archive,
+                                       .p2.index = record.index,
+                                       .offset = 0,
+                                       .wad_file = handle.wad_file,
+                                       .priority = handle.priority};
+            item.handle = local_handle;
+            item.wad_file = handle.wad_file;
+
+            array_push(lumpinfo, item);
+            numlumps++;
         }
-
-        char *name = M_DirName(record.filename);
-        if (strcasecmp(name, dir))
-        {
-            free(name);
-            continue;
-        }
-        free(name);
-
-        if (is_root && M_StringCaseEndsWith(record.filename, ".wad"))
-        {
-            AddWadInMem(handle, M_BaseName(record.filename), record.index,
-                        stat.m_uncomp_size);
-            continue;
-        }
-
-        if (W_SkipFile(record.filename))
-        {
-            continue;
-        }
-
-        if (startlump == numlumps && start_marker)
-        {
-            W_AddMarker(start_marker);
-        }
-
-        lumpinfo_t item = {0};
-
-        W_ExtractFileBase(stat.m_filename, item.name);
-        item.size = stat.m_uncomp_size;
-
-        item.module = &w_zip_module;
-        w_handle_t local_handle = {.p1.archive = archive,
-                                   .p2.index = record.index,
-                                   .priority = handle.priority};
-        item.handle = local_handle;
-
-        array_push(lumpinfo, item);
-        numlumps++;
     }
 
     if (numlumps > startlump && end_marker)
@@ -237,13 +348,8 @@ static w_type_t W_ZIP_Open(const char *path, w_handle_t *handle)
 
 static void W_ZIP_Read(w_handle_t handle, void *dest, int size)
 {
-    boolean result = mz_zip_reader_extract_to_mem(
-        handle.p1.archive->zip, handle.p2.index, dest, size, 0);
-
-    if (!result)
-    {
-        I_Error("mz_zip_reader_extract_to_mem failed");
-    }
+    ReadZipEntryRange(handle.p1.archive->zip, handle.p2.index, handle.offset,
+                      dest, size);
 }
 
 static void W_ZIP_Close(void)
@@ -258,6 +364,7 @@ w_module_t w_zip_module =
 {
     W_ZIP_AddDir,
     W_ZIP_Open,
+    NULL,
     W_ZIP_Read,
     W_ZIP_Close
 };

@@ -368,7 +368,7 @@
         return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
       }
 
-      function updateLoading(label, loaded = 0, total = 0) {
+      function updateLoading(label, loaded = 0, total = 0, unit = "bytes") {
         setLoadingVisible(true);
         if (loadingText && label) {
           loadingText.textContent = label;
@@ -381,7 +381,9 @@
 
         if (loadingDetail) {
           if (total > 0) {
-            loadingDetail.textContent = `${formatBytes(loaded)} / ${formatBytes(total)}`;
+            loadingDetail.textContent = unit === "items"
+              ? `${loaded} / ${total}`
+              : `${formatBytes(loaded)} / ${formatBytes(total)}`;
           } else {
             loadingDetail.textContent = loaded > 0 ? formatBytes(loaded) : "";
           }
@@ -496,14 +498,47 @@
           .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "");
       }
 
+      let outputLines = [];
+      let outputFlushFrame = 0;
+
+      function appendOutput(line) {
+        if (!outputElement) {
+          return;
+        }
+
+        outputLines.push(line);
+        if (outputLines.length > 200) {
+          outputLines = outputLines.slice(-200);
+        }
+
+        if (outputFlushFrame) {
+          return;
+        }
+
+        outputFlushFrame = requestAnimationFrame(() => {
+          outputFlushFrame = 0;
+          outputElement.value = `${outputLines.join("\n")}\n`;
+        });
+      }
+
+      const devAssetVersion = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)
+        ? Date.now().toString(36)
+        : "";
+      console.debug(`Woof shell asset version: ${devAssetVersion || "static"}`);
+
       var Module = {
+        locateFile(path, prefix) {
+          const url = `${prefix}${path}`;
+          if (!devAssetVersion || !/\.(?:wasm|data)$/.test(path)) {
+            return url;
+          }
+
+          return `${url}${url.includes("?") ? "&" : "?"}v=${devAssetVersion}`;
+        },
         print(...args) {
           const cleanArgs = args.map(stripAnsi);
           console.log(...cleanArgs);
-          if (outputElement) {
-            outputElement.value += `${cleanArgs.join(" ")}\n`;
-            outputElement.scrollTop = outputElement.scrollHeight;
-          }
+          appendOutput(cleanArgs.join(" "));
         },
         canvas: canvasElement,
         forcedAspectRatio: 0,
@@ -736,6 +771,16 @@
         showFatalError(event.reason?.message || String(event.reason || "Unhandled promise rejection"));
       });
     </script>
-    {{{ SCRIPT }}}
+    <template id="emscripten-script-placeholder">
+      {{{ SCRIPT }}}
+    </template>
+    <script>
+      {
+        const script = document.createElement("script");
+        script.async = true;
+        script.src = `woof.js${devAssetVersion ? `?v=${devAssetVersion}` : ""}`;
+        document.body.appendChild(script);
+      }
+    </script>
   </body>
 </html>

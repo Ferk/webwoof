@@ -117,6 +117,7 @@ unsigned  **texturecolumnofs;  // killough 4/9/98: make 32-bit
 unsigned  **texturecolumnofs2;
 byte      **texturecomposite;
 byte      **texturecomposite2;
+static boolean *texturelookupgenerated;
 int       *flattranslation;             // for global animation
 int       *flatterrain;
 int       *texturetranslation;
@@ -506,6 +507,20 @@ static void R_GenerateLookup(int texnum, int *const errors)
       }
   }
   Z_Free(count);                    // killough 4/9/98
+  texturelookupgenerated[texnum] = true;
+}
+
+static void R_GenerateLookupIfNeeded(int texnum)
+{
+  int errors = 0;
+
+  if (texturelookupgenerated[texnum])
+    return;
+
+  R_GenerateLookup(texnum, &errors);
+
+  if (errors)
+    I_Error("\n\n%d errors.", errors);
 }
 
 //
@@ -532,6 +547,8 @@ byte *R_GetColumn(int tex, int col)
     col %= width;
   }
 
+  R_GenerateLookupIfNeeded(tex);
+
   ofs  = texturecolumnofs2[tex][col];
 
   if (!texturecomposite2[tex])
@@ -549,6 +566,9 @@ byte *R_GetColumnMasked(int tex, int col)
     col += texturewidth[tex];
 
   col %= texturewidth[tex];
+
+  R_GenerateLookupIfNeeded(tex);
+
   ofs  = texturecolumnofs[tex][col];
 
   if (!texturecomposite[tex])
@@ -650,12 +670,6 @@ void R_InitTextures (void)
             I_Printf(VB_DEBUG, "Warning: patch %.8s, index %d does not exist",name,i);
         }
 
-      if (patchlookup[i] != -1 && !V_LumpIsPatch(patchlookup[i]))
-        {
-          I_Printf(VB_WARNING, "R_InitTextures: patch %.8s, index %d is invalid", name, i);
-          patchlookup[i] = (W_CheckNumForName)("TNT1A0", ns_sprites);
-        }
-
     }
   Z_Free(names);
 
@@ -707,6 +721,8 @@ void R_InitTextures (void)
     Z_Malloc(numtextures*sizeof*texturecomposite2, PU_STATIC, 0);
   texturecompositesize =
     Z_Malloc(numtextures*sizeof*texturecompositesize, PU_STATIC, 0);
+  texturelookupgenerated =
+    Z_Calloc(numtextures, sizeof(*texturelookupgenerated), PU_STATIC, 0);
   texturewidthmask =
     Z_Malloc(numtextures*sizeof*texturewidthmask, PU_STATIC, 0);
   texturewidth =
@@ -820,13 +836,6 @@ void R_InitTextures (void)
   if (errors)
     I_Error("\n\n%d errors.", errors);
     
-  // Precalculate whatever possible.
-  for (i=0 ; i<numtextures ; i++)
-    R_GenerateLookup(i, &errors);
-
-  if (errors)
-    I_Error("\n\n%d errors.", errors);
-
   // Create translation table for global animation.
   // killough 4/9/98: make column offsets 32-bit;
   // clean up malloc-ing to use sizeof
@@ -884,9 +893,6 @@ void R_InitFlats(void)
 //
 void R_InitSpriteLumps(void)
 {
-  int i;
-  patch_t *patch;
-
   firstspritelump = W_GetNumForName("S_START") + 1;
   lastspritelump = W_GetNumForName("S_END") - 1;
   numspritelumps = lastspritelump - firstspritelump + 1;
@@ -894,24 +900,23 @@ void R_InitSpriteLumps(void)
   // killough 4/9/98: make columnd offsets 32-bit;
   // clean up malloc-ing to use sizeof
 
-  spritewidth = Z_Malloc(numspritelumps*sizeof*spritewidth, PU_STATIC, 0);
-  spriteoffset = Z_Malloc(numspritelumps*sizeof*spriteoffset, PU_STATIC, 0);
+  spritewidth = Z_Calloc(numspritelumps, sizeof*spritewidth, PU_STATIC, 0);
+  spriteoffset = Z_Calloc(numspritelumps, sizeof*spriteoffset, PU_STATIC, 0);
   spritetopoffset =
-    Z_Malloc(numspritelumps*sizeof*spritetopoffset, PU_STATIC, 0);
+    Z_Calloc(numspritelumps, sizeof*spritetopoffset, PU_STATIC, 0);
+}
 
-  M_ProgressBarStart(numspritelumps, __func__);
+void R_CacheSpriteLump(int lump)
+{
+  patch_t *patch;
 
-  for (i=0 ; i< numspritelumps ; i++)
-    {
-      M_ProgressBarMove(i); // killough
+  if ((unsigned)lump >= (unsigned)numspritelumps || spritewidth[lump])
+    return;
 
-      patch = V_CachePatchNum(firstspritelump+i, PU_CACHE);
-      spritewidth[i] = IntToFixed(SHORT(patch->width));
-      spriteoffset[i] = IntToFixed(SHORT(patch->leftoffset));
-      spritetopoffset[i] = IntToFixed(SHORT(patch->topoffset));
-    }
-
-  M_ProgressBarEnd();
+  patch = V_CachePatchNum(firstspritelump + lump, PU_CACHE);
+  spritewidth[lump] = IntToFixed(SHORT(patch->width));
+  spriteoffset[lump] = IntToFixed(SHORT(patch->leftoffset));
+  spritetopoffset[lump] = IntToFixed(SHORT(patch->topoffset));
 }
 
 //
@@ -1148,7 +1153,8 @@ void R_PrecacheLevel(void)
         texture_t *texture = textures[i];
         int j = texture->patchcount;
         while (--j >= 0)
-          V_CachePatchNum(texture->patches[j].patch, PU_CACHE);
+          if (texture->patches[j].patch >= 0)
+            V_CachePatchNum(texture->patches[j].patch, PU_CACHE);
       }
 
   // Precache sprites.
@@ -1170,7 +1176,8 @@ void R_PrecacheLevel(void)
             short *sflump = sprites[i].spriteframes[j].lump;
             int k = 7;
             do
-              V_CachePatchNum(firstspritelump + sflump[k], PU_CACHE);
+              if (sflump[k] >= 0)
+                V_CachePatchNum(firstspritelump + sflump[k], PU_CACHE);
             while (--k >= 0);
           }
       }

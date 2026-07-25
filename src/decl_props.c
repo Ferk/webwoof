@@ -389,6 +389,11 @@ void DECL_ParseActorProperty(scanner_t *sc, proplist_t *proplist)
 
 void DECL_InstallMobjInfo(void)
 {
+    if (!actors)
+    {
+        return;
+    }
+
     actor_t *actor;
     hashmap_foreach(actor, actors)
     {

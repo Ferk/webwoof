@@ -77,10 +77,26 @@ void W_AddMarker(const char *name)
     numlumps++;
 }
 
+static char *PathBaseName(const char *path)
+{
+    char *trimmed = M_StringDuplicate(path);
+    size_t len = strlen(trimmed);
+
+    while (len > 1 && (trimmed[len - 1] == '/' || trimmed[len - 1] == '\\'))
+    {
+        trimmed[--len] = '\0';
+    }
+
+    char *result = M_StringDuplicate(M_BaseName(trimmed));
+    free(trimmed);
+
+    return result;
+}
+
 boolean W_SkipFile(const char *filename)
 {
     static const char *ext[] = { ".wad", ".zip", ".pk3", ".deh", ".exe",
-                                 ".bat" };
+                                 ".bat", ".txt", ".md" };
 
     for (int i = 0; i < arrlen(ext); ++i)
     {
@@ -89,6 +105,7 @@ boolean W_SkipFile(const char *filename)
             return true;
         }
     }
+
     return false;
 }
 
@@ -103,6 +120,8 @@ static struct
     {"graphics",  NULL,       NULL,     ns_global   },
     {"actors",    NULL,       NULL,     ns_global   },
     {"sounds",    NULL,       NULL,     ns_global   },
+    {"patches",   NULL,       NULL,     ns_global   },
+    {"maps",      NULL,       NULL,     ns_global   },
     {"textures",  "TX_START", "TX_END", ns_textures },
     {"sprites",   "S_START",  "S_END",  ns_sprites  },
     {"flats",     "F_START",  "F_END",  ns_flats    },
@@ -182,6 +201,9 @@ boolean W_AddPath(const char *path)
     {
         return false;
     }
+
+    handle.wad_file = PathBaseName(path);
+    array_push(wadfiles, handle.wad_file);
 
     AddDirs(active_module, handle, ".");
 
@@ -287,6 +309,8 @@ static void W_CoalesceMarkedResource(const char *start_marker,
       lumpinfo[numlumps].namespace = ns_global;   // killough 4/17/98
       M_CopyLumpName(lumpinfo[numlumps++].name, end_marker);
     }
+
+  array_ptr(lumpinfo)->size = numlumps;
 }
 
 // Hash function used for lump names.
@@ -354,7 +378,7 @@ int (W_CheckNumForName)(register const char *name, register int name_space) // [
 // killough 1/31/98: Initialize lump hash table
 //
 
-static void W_InitLumpHash(void)
+void W_RebuildLumpHash(void)
 {
   int i;
 
@@ -470,7 +494,27 @@ void W_InitMultipleFiles(void)
     I_Error ("Couldn't allocate lumpcache");
 
   // killough 1/31/98: initialize lump hash table
-  W_InitLumpHash();
+  W_RebuildLumpHash();
+}
+
+int W_LoadMapLump(const char *name)
+{
+    for (int i = 0; i < arrlen(modules); ++i)
+    {
+        int old_numlumps = numlumps;
+        int lumpnum = modules[i]->LoadMap ? modules[i]->LoadMap(name) : -1;
+        if (lumpnum >= 0)
+        {
+            lumpcache = Z_Realloc(lumpcache, numlumps * sizeof(*lumpcache),
+                                  PU_STATIC, 0);
+            memset(lumpcache + old_numlumps, 0,
+                   (numlumps - old_numlumps) * sizeof(*lumpcache));
+            W_RebuildLumpHash();
+            return lumpnum;
+        }
+    }
+
+    return -1;
 }
 
 //
